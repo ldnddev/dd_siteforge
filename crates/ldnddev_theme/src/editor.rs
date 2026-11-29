@@ -1,4 +1,4 @@
-use crate::fields::{COLOR_FIELDS, ColorField};
+use crate::fields::{ColorField, COLOR_FIELDS};
 use crate::palette::Palette;
 use crate::rgb::parse_hex_input;
 

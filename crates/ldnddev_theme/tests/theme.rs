@@ -1,7 +1,7 @@
 use ldnddev_theme::{
-    COLOR_FIELDS, EXTRA_MODAL_HEADER, EXTRA_SELECTION, EditorKey, EditorOutcome, Palette,
-    ParseMode, ThemeEditor, ThemeSaveTarget, ThemeSource, load_from_file, load_from_str,
-    parse_hex_input, render_yaml, save_theme,
+    load_from_file, load_from_str, parse_hex_input, render_yaml, save_theme, EditorKey,
+    EditorOutcome, Palette, ParseMode, ThemeEditor, ThemeSaveTarget, ThemeSource, COLOR_FIELDS,
+    EXTRA_MODAL_HEADER, EXTRA_SELECTION,
 };
 use std::process::Command;
 
@@ -132,12 +132,10 @@ fn save_theme_does_not_follow_symlink() {
         std::fs::read_to_string(&target).expect("target"),
         "ORIGINAL"
     );
-    assert!(
-        std::fs::symlink_metadata(&link)
-            .expect("link")
-            .file_type()
-            .is_symlink()
-    );
+    assert!(std::fs::symlink_metadata(&link)
+        .expect("link")
+        .file_type()
+        .is_symlink());
 }
 
 #[test]
