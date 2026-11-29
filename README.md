@@ -14,7 +14,7 @@ Picks the Linux or macOS binary for this machine (x86_64 or aarch64) from GitHub
 curl -fsSL https://raw.githubusercontent.com/ldnddev/dd_siteforge/master/install.sh | bash
 ```
 
-With a terminal to answer, the script asks whether to install the terminal app, the desktop window, or both. With no terminal, it installs the terminal app. That writes `$HOME/.local/bin/dd_siteforge` and the default theme at `$HOME/.config/ldnddev/dd_siteforge_theme.yml` only when that file is missing. On Linux it also writes `${XDG_DATA_HOME:-$HOME/.local/share}/applications/dd_siteforge.desktop` (`Terminal=true`) so the TUI shows in the application menu, and copies the icon when the package includes `source/favicon/web-app-manifest-512x512.png`. A prefix outside `$HOME` uses `$PREFIX/share/applications`. Pin a version with `--version`, or override `PREFIX` / `BIN_DIR` / `CONFIG_DIR` / `XDG_DATA_HOME`.
+With a terminal to answer, the script asks whether to install the terminal app, the desktop window, or both. With no terminal, it installs the terminal app. That writes `$HOME/.local/bin/dd_siteforge` and the default theme at `$HOME/.config/ldnddev/dd_siteforge_theme.yml` only when that file is missing. On Linux it also writes `${XDG_DATA_HOME:-$HOME/.local/share}/applications/dd_siteforge.desktop` (`Terminal=true`) so the TUI shows in the application menu, and installs the shared hicolor icon (`Icon=dd_siteforge`) when the package includes `assets/icons/`. A prefix outside `$HOME` uses `$PREFIX/share/applications`. Pin a version with `--version`, or override `PREFIX` / `BIN_DIR` / `CONFIG_DIR` / `XDG_DATA_HOME`.
 
 ```bash
 ./install.sh --tui          # terminal app
@@ -23,7 +23,7 @@ With a terminal to answer, the script asks whether to install the terminal app, 
 ./install.sh --uninstall    # asks the same question; no terminal removes both
 ```
 
-`./install.sh --uninstall` removes the chosen binaries and their launchers. It leaves the theme, the icon, and `~/.config/ldnddev/dd_siteforge/` (session and scaffold) in place. Use the same `PREFIX`, `BIN_DIR`, `CONFIG_DIR`, and `XDG_DATA_HOME` as the install. `INSTALL_GUI=1` is the same as `--both`.
+`./install.sh --uninstall` removes the chosen binaries and their launchers, and removes the desktop icon when no launcher remains. It leaves the theme and `~/.config/ldnddev/dd_siteforge/` (session and scaffold) in place. Use the same `PREFIX`, `BIN_DIR`, `CONFIG_DIR`, and `XDG_DATA_HOME` as the install. `INSTALL_GUI=1` is the same as `--both`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ldnddev/dd_siteforge/master/install.sh | bash -s -- --version v1.33.1

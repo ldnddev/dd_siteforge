@@ -22,13 +22,15 @@
 #   GITHUB_REPO  default ldnddev/dd_siteforge
 #   INSTALL_GUI  set to 1 for the same result as --both
 #
-# On Linux, install writes a desktop launcher for each binary it installs.
-# --tui is the musl terminal app. --gui is the glibc window. --both installs
-# both. A release install checks the published SHA-256 and refuses a mismatch.
-# --uninstall asks which programs to remove, then leaves the theme, the icon,
-# and $CONFIG_DIR/dd_siteforge (session and scaffold) in place. With no
-# terminal to answer, install selects the terminal app and uninstall removes
-# both. Pass the same PREFIX, BIN_DIR, and XDG_DATA_HOME you used to install.
+# On Linux, install writes a desktop launcher for each binary it installs
+# and copies the shared hicolor icon (Icon=dd_siteforge). --tui is the musl
+# terminal app. --gui is the glibc window. --both installs both. A release
+# install checks the published SHA-256 and refuses a mismatch. --uninstall
+# asks which programs to remove, then leaves the theme and
+# $CONFIG_DIR/dd_siteforge (session and scaffold) in place. It removes the
+# desktop icon when no launcher remains. With no terminal to answer, install
+# selects the terminal app and uninstall removes both. Pass the same PREFIX,
+# BIN_DIR, and XDG_DATA_HOME you used to install.
 
 set -euo pipefail
 
@@ -120,8 +122,9 @@ removes both. INSTALL_GUI=1 is the same as --both.
 
 Linux TUI releases are musl. Linux GUI releases are glibc. Tags before
 v1.32.0 have no GUI asset, so install that window from a clone.
-Uninstall removes the chosen binaries and their launchers. The theme, the
-icon, and the session directory stay.
+Uninstall removes the chosen binaries and their launchers, and removes the
+desktop icon when no launcher remains. The theme and the session directory
+stay.
 
 Env: PREFIX, BIN_DIR, CONFIG_DIR, XDG_DATA_HOME, VERSION, TARGET, GITHUB_REPO,
      INSTALL_GUI=1
@@ -335,8 +338,93 @@ apps_dir() {
     printf '%s/applications\n' "$(data_dir)"
 }
 
-icon_path() {
-    printf '%s/icons/hicolor/512x512/apps/dd_siteforge.png\n' "$(data_dir)"
+hicolor_dir() {
+    printf '%s/icons/hicolor\n' "$(data_dir)"
+}
+
+# gtk-update-icon-cache refuses a dir with no index.theme. Never fail install.
+update_icon_cache() {
+    local root=$1
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$root/index.theme" ]; then
+        gtk-update-icon-cache -f -t "$root" >/dev/null 2>&1 || true
+    fi
+}
+
+# Directory that holds dd_siteforge.svg and png/{48,256,512}/.
+# Clone: <repo>/assets/icons. Release tarball: icons/ at the archive root
+# (taiki-e `include: assets/icons` copies that directory by basename).
+icon_src_dir() {
+    local search_dir="${1:-}"
+    local root cand
+    if in_repo; then
+        root="$(repo_root)"
+        if [ -f "$root/assets/icons/${TUI_BIN}.svg" ]; then
+            printf '%s\n' "$root/assets/icons"
+            return 0
+        fi
+    fi
+    if [ -n "$search_dir" ] && [ -d "$search_dir" ]; then
+        for cand in "$search_dir/icons" "$search_dir/assets/icons" "$search_dir"; do
+            if [ -f "$cand/${TUI_BIN}.svg" ]; then
+                printf '%s\n' "$cand"
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
+
+install_icons() {
+    local search_dir="${1:-}"
+    local app="$TUI_BIN"
+    local src root sz dest
+    if ! src="$(icon_src_dir "$search_dir")"; then
+        yellow "No desktop icons in this package — the launcher uses Icon=${app} and the menu may show a default icon."
+        return 0
+    fi
+    root="$(hicolor_dir)"
+    # Replace any leftover favicon-based 512 icon from earlier installs.
+    rm -f -- "$root/512x512/apps/${app}.png"
+    for sz in 48 256 512; do
+        if [ ! -f "$src/png/$sz/${app}.png" ]; then
+            yellow "Missing $src/png/$sz/${app}.png — skipping that size."
+            continue
+        fi
+        dest="$root/${sz}x${sz}/apps/${app}.png"
+        mkdir -p "$(dirname "$dest")"
+        install_file 0644 "$src/png/$sz/${app}.png" "$dest"
+        green "Installed icon → $dest"
+    done
+    if [ -f "$src/${app}.svg" ]; then
+        dest="$root/scalable/apps/${app}.svg"
+        mkdir -p "$(dirname "$dest")"
+        install_file 0644 "$src/${app}.svg" "$dest"
+        green "Installed icon → $dest"
+    fi
+    update_icon_cache "$root"
+}
+
+remove_icons() {
+    local app="$TUI_BIN"
+    local root sz path
+    local found=0
+    root="$(hicolor_dir)"
+    for sz in 48 256 512; do
+        path="$root/${sz}x${sz}/apps/${app}.png"
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            rm -f -- "$path"
+            green "Removed $path"
+            found=1
+        fi
+    done
+    path="$root/scalable/apps/${app}.svg"
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        rm -f -- "$path"
+        green "Removed $path"
+        found=1
+    fi
+    update_icon_cache "$root"
+    [ "$found" -eq 1 ]
 }
 
 # Quote one Exec argument. A literal % is %%.
@@ -353,46 +441,8 @@ desktop_quote() {
     printf '"%s"' "$s"
 }
 
-is_png() {
-    local magic
-    magic="$(od -An -t x1 -N 8 -- "$1" 2>/dev/null | tr -d ' \n')"
-    [ "$magic" = "89504e470d0a1a0a" ]
-}
-
-# Copy the brand mark when this package has one. Returns 0 when the icon
-# is installed at icon_path, 1 when the package has no PNG.
-install_icon() {
-    local search_dir="${1:-}" src=""
-    local dest
-    dest="$(icon_path)"
-
-    if in_repo; then
-        local local_icon
-        local_icon="$(repo_root)/source/favicon/web-app-manifest-512x512.png"
-        if [ -f "$local_icon" ]; then
-            src="$local_icon"
-        fi
-    fi
-    if [ -z "$src" ] && [ -n "$search_dir" ] && [ -d "$search_dir" ]; then
-        src="$(find "$search_dir" -type f -name 'web-app-manifest-512x512.png' 2>/dev/null | head -n 1 || true)"
-    fi
-    if [ -z "$src" ]; then
-        yellow "No icon in this package — the launcher uses the menu's default icon."
-        return 1
-    fi
-    if ! is_png "$src"; then
-        yellow "Icon at $src is not a PNG — the launcher uses the menu's default icon."
-        return 1
-    fi
-
-    mkdir -p "$(dirname "$dest")"
-    install_file 0644 "$src" "$dest"
-    green "Installed icon → $dest"
-    return 0
-}
-
 write_desktop() {
-    local dest=$1 name=$2 comment=$3 bin=$4 terminal=$5 wmclass=${6:-} icon=${7:-}
+    local dest=$1 name=$2 comment=$3 bin=$4 terminal=$5 wmclass=${6:-}
     local exec_q
     exec_q="$(desktop_quote "$bin")"
     {
@@ -404,15 +454,13 @@ write_desktop() {
         printf '%s\n' "Comment=${comment}"
         printf '%s\n' "Exec=${exec_q}"
         printf '%s\n' "TryExec=${bin}"
+        printf '%s\n' "Icon=${TUI_BIN}"
         printf '%s\n' "Terminal=${terminal}"
         printf '%s\n' "Categories=Development;"
         printf '%s\n' "Keywords=site;cms;html;static;"
         printf '%s\n' "StartupNotify=false"
         if [ -n "$wmclass" ]; then
             printf '%s\n' "StartupWMClass=${wmclass}"
-        fi
-        if [ -n "$icon" ]; then
-            printf '%s\n' "Icon=${icon}"
         fi
     } >"$dest"
     chmod 644 "$dest"
@@ -428,12 +476,10 @@ install_launchers() {
             ;;
     esac
 
-    local dir icon=""
+    local dir
     dir="$(apps_dir)"
     mkdir -p "$dir"
-    if install_icon "$search_dir"; then
-        icon="$(icon_path)"
-    fi
+    install_icons "$search_dir"
     if [ -x "$BIN_DIR/$TUI_BIN" ]; then
         write_desktop \
             "$dir/${TUI_BIN}.desktop" \
@@ -441,8 +487,7 @@ install_launchers() {
             "Edit a static site in the terminal" \
             "$BIN_DIR/$TUI_BIN" \
             "true" \
-            "" \
-            "$icon"
+            ""
         green "Launcher $dir/${TUI_BIN}.desktop"
     fi
     if [ -x "$BIN_DIR/$GUI_BIN" ]; then
@@ -452,8 +497,7 @@ install_launchers() {
             "Edit a static site in a window" \
             "$BIN_DIR/$GUI_BIN" \
             "false" \
-            "dev.ldnddev.dd_siteforge" \
-            "$icon"
+            "dev.ldnddev.dd_siteforge"
         green "Launcher $dir/${GUI_BIN}.desktop"
     fi
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -746,6 +790,19 @@ do_uninstall() {
             removed=1
         fi
     done
+    # TUI and GUI share one icon. Keep it while either launcher remains.
+    case "$(uname -s)" in
+        Linux)
+            local adir
+            adir="$(apps_dir)"
+            if [ ! -e "$adir/${TUI_BIN}.desktop" ] && [ ! -L "$adir/${TUI_BIN}.desktop" ] \
+               && [ ! -e "$adir/${GUI_BIN}.desktop" ] && [ ! -L "$adir/${GUI_BIN}.desktop" ]; then
+                if remove_icons; then
+                    removed=1
+                fi
+            fi
+            ;;
+    esac
     local apps
     apps="$(apps_dir)"
     if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$apps" ]; then
@@ -761,7 +818,7 @@ do_uninstall() {
     if [ -d "$session_dir" ]; then
         yellow "Left $session_dir in place (session and scaffold)."
     fi
-    yellow "Left the theme file and the icon in place."
+    yellow "Left the theme file in place."
 }
 
 # ---- dispatch ---------------------------------------------------------------
