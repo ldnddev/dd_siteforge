@@ -21,6 +21,10 @@
 #   TARGET       rust triple for a single program (skip auto-detect)
 #   GITHUB_REPO  default ldnddev/dd_siteforge
 #   INSTALL_GUI  set to 1 for the same result as --both
+#   RELEASE_BASE Override the GitHub downloads origin (tests). When set,
+#                checksums and archives are fetched from
+#                $RELEASE_BASE/<tag>/<asset> (or $RELEASE_BASE/<asset>
+#                for latest).
 #
 # On Linux, install writes a desktop launcher for each binary it installs
 # and copies the shared hicolor icon (Icon=dd_siteforge). --tui is the musl
@@ -127,7 +131,7 @@ desktop icon when no launcher remains. The theme and the session directory
 stay.
 
 Env: PREFIX, BIN_DIR, CONFIG_DIR, XDG_DATA_HOME, VERSION, TARGET, GITHUB_REPO,
-     INSTALL_GUI=1
+     INSTALL_GUI=1, RELEASE_BASE
 EOF
 }
 
@@ -229,11 +233,37 @@ asset_base() {
 
 release_url() {
     local asset="$1"
+    local base="${RELEASE_BASE:-}"
+    if [ -n "$base" ]; then
+        base="${base%/}"
+        if [ -n "$VERSION" ]; then
+            printf '%s/%s/%s' "$base" "$VERSION" "$asset"
+        else
+            printf '%s/%s' "$base" "$asset"
+        fi
+        return 0
+    fi
     if [ -n "$VERSION" ]; then
         printf 'https://github.com/%s/releases/download/%s/%s' "$GITHUB_REPO" "$VERSION" "$asset"
     else
         printf 'https://github.com/%s/releases/latest/download/%s' "$GITHUB_REPO" "$asset"
     fi
+}
+
+# taiki-e (release.yml checksum: sha256) publishes $bin-$target.sha256.
+# An older lookup used $bin-$target.tar.gz.sha256. Try the published name
+# first, then the older name. Never skip verification.
+fetch_checksum() {
+    local base="$1" dest="$2"
+    local cand
+    for cand in "${base}.sha256" "${base}.tar.gz.sha256"; do
+        rm -f "$dest"
+        if http_get "$(release_url "$cand")" "$dest" 2>/dev/null && [ -s "$dest" ]; then
+            return 0
+        fi
+    done
+    rm -f "$dest"
+    return 1
 }
 
 # ---- download ---------------------------------------------------------------
@@ -651,10 +681,11 @@ do_install_from_source() {
 
 fetch_release() {
     local name=$1 triple=$2 tmp=$3
-    local asset archive_url sum_url archive src_bin
-    asset="$(asset_base "$name" "$triple").tar.gz"
+    local asset archive_url archive src_bin
+    local base
+    base="$(asset_base "$name" "$triple")"
+    asset="${base}.tar.gz"
     archive_url="$(release_url "$asset")"
-    sum_url="$(release_url "$asset.sha256")"
 
     if [ -n "$VERSION" ]; then
         cyan "Downloading $name $VERSION ($asset)…"
@@ -675,12 +706,13 @@ fetch_release() {
         exit 1
     fi
 
-    if ! http_get "$sum_url" "$tmp/$asset.sha256" 2>/dev/null; then
+    if ! fetch_checksum "$base" "$tmp/${base}.sha256"; then
         red "No checksum published for this asset — refusing to install an unverified binary."
-        red "  $sum_url"
+        red "  $(release_url "${base}.sha256")"
+        red "  $(release_url "${base}.tar.gz.sha256")"
         exit 1
     fi
-    verify_sha256 "$archive" "$tmp/$asset.sha256"
+    verify_sha256 "$archive" "$tmp/${base}.sha256"
 
     tar -xzf "$archive" -C "$tmp"
 
@@ -713,7 +745,8 @@ do_install_from_release() {
 
     local tmp
     tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
+    # Expand $tmp now: it is local and gone after this function returns.
+    trap 'rm -rf "'"$tmp"'"' EXIT
 
     case "$INSTALL_TARGET" in
         tui)

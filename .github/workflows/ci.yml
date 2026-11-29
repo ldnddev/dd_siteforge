@@ -95,3 +95,12 @@ jobs:
         run: cargo clippy --locked -p dd_siteforge_gui --all-targets
       - name: test
         run: cargo test --locked -p dd_siteforge_gui --all-targets
+
+  # Release-install checksum names from release.yml (taiki-e $bin-$target.sha256).
+  # Uses a local fixture, not a live GitHub download.
+  install-checksum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release-install checksum fixture
+        run: bash tests/install_release_checksum.sh
