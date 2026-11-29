@@ -1,6 +1,6 @@
 [package]
 name = "dd_siteforge_core"
-version = "1.33.1"
+version = "1.33.2"
 edition = "2024"
 license = "MIT"
 publish = false

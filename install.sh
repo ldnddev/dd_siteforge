@@ -212,7 +212,7 @@ resolve_triple() {
 }
 
 normalize_version() {
-    # Empty → latest. Accept "1.33.1" or "v1.33.1".
+    # Empty → latest. Accept "1.33.2" or "v1.33.2".
     if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
         VERSION=""
         return 0
@@ -848,7 +848,7 @@ main() {
                 shift
                 ;;
             --version)
-                [ $# -ge 2 ] || { red "--version needs a value (e.g. v1.33.1)"; exit 1; }
+                [ $# -ge 2 ] || { red "--version needs a value (e.g. v1.33.2)"; exit 1; }
                 VERSION="$2"
                 shift 2
                 ;;
