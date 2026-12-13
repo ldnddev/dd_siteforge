@@ -110,7 +110,150 @@ fn settings_row(body: &str, width: usize, edge: Style, fill: Style) -> Line<'sta
 }
 
 impl App {
+    /// Project, page, focus, and save state. Quotes stay on the welcome screen.
+    fn header_main_line(&self) -> String {
+        if self.awaiting_site || self.site.pages.is_empty() {
+            return self.header_copy.clone();
+        }
+        let page = self.current_page();
+        let page_title = {
+            let title = page.head.title.trim();
+            if title.is_empty() {
+                page.slug.clone()
+            } else {
+                title.to_string()
+            }
+        };
+        let save = if self.dirty { "Unsaved" } else { "Saved" };
+        format!(
+            "{} / {page_title} / {} · {save}",
+            self.site.name,
+            self.header_focus_name()
+        )
+    }
+
+    fn header_focus_name(&self) -> String {
+        let Some(kind) = self.selected_tree_row_kind() else {
+            return "Page".to_string();
+        };
+        match kind {
+            TreeRowKind::Hero { .. } => "Hero".to_string(),
+            TreeRowKind::Section { .. } => "Section".to_string(),
+            TreeRowKind::PageHead => "Page".to_string(),
+            TreeRowKind::Column { .. } => "Column".to_string(),
+            TreeRowKind::SiteRoot => "Site".to_string(),
+            TreeRowKind::HeaderRoot
+            | TreeRowKind::HeaderAlert
+            | TreeRowKind::HeaderSection { .. }
+            | TreeRowKind::HeaderColumn { .. } => "Header".to_string(),
+            TreeRowKind::FooterRoot
+            | TreeRowKind::FooterSection { .. }
+            | TreeRowKind::FooterColumn { .. } => "Footer".to_string(),
+            TreeRowKind::Component {
+                node_idx,
+                column_idx,
+                component_idx,
+            }
+            | TreeRowKind::AccordionItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::AlternatingItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::CardItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::FilmstripItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::MilestonesItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::SliderItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::TabsItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::TimelineItem {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            }
+            | TreeRowKind::DataTableRow {
+                node_idx,
+                column_idx,
+                component_idx,
+                ..
+            } => self.page_component_short(node_idx, column_idx, component_idx),
+            TreeRowKind::HeaderComponent {
+                section_idx,
+                column_idx,
+                component_idx,
+            } => self.region_component_short(true, section_idx, column_idx, component_idx),
+            TreeRowKind::FooterComponent {
+                section_idx,
+                column_idx,
+                component_idx,
+            } => self.region_component_short(false, section_idx, column_idx, component_idx),
+        }
+    }
+
+    fn page_component_short(&self, node: usize, col: usize, comp: usize) -> String {
+        let page = self.current_page();
+        let Some(PageNode::Section(section)) = page.nodes.get(node) else {
+            return "Page".to_string();
+        };
+        let columns = section_columns_ref(section);
+        let Some(component) = columns
+            .get(col)
+            .and_then(|column| column.components.get(comp))
+        else {
+            return "Section".to_string();
+        };
+        short_framework_name(dd_siteforge_core::labels::component_label(component))
+    }
+
+    fn region_component_short(&self, header: bool, sec: usize, col: usize, comp: usize) -> String {
+        let sections = if header {
+            &self.site.header.sections
+        } else {
+            &self.site.footer.sections
+        };
+        let Some(component) = sections
+            .get(sec)
+            .and_then(|section| section.columns.get(col))
+            .and_then(|column| column.components.get(comp))
+        else {
+            return if header { "Header" } else { "Footer" }.to_string();
+        };
+        short_framework_name(dd_siteforge_core::labels::component_label(component))
+    }
+
     pub(super) fn draw(&mut self, frame: &mut ratatui::Frame) {
+        self.frame_cols = frame.area().width;
         self.prune_toasts();
 
         // Full-screen app shell base layer (base_background + text_primary).
@@ -164,7 +307,7 @@ impl App {
 
         if root[0].height >= 3 {
             let inner = header_block.inner(root[0]);
-            let quote = Paragraph::new(self.header_copy.as_str()).style(
+            let quote = Paragraph::new(self.header_main_line()).style(
                 Style::default()
                     .fg(self.theme.text_primary)
                     .bg(self.theme.base_background),

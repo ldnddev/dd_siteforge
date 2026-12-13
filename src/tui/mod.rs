@@ -179,6 +179,10 @@ pub(super) struct App {
     theme: AppTheme,
     theme_source: String,
     header_copy: String,
+    /// Char index inside the open single-line prompt.
+    prompt_caret: usize,
+    /// Last drawn frame width. Narrow layout labels use this.
+    frame_cols: u16,
     selected_page: usize,
     selected_node: usize,
     selected_tree_row: usize,
@@ -366,6 +370,8 @@ impl App {
             theme,
             theme_source,
             header_copy,
+            prompt_caret: 0,
+            frame_cols: 120,
             selected_page: 0,
             selected_node: 0,
             selected_tree_row: 0,
@@ -584,6 +590,10 @@ impl App {
         Ok(redraw)
     }
 
+    pub(in crate::tui) fn arm_prompt(&mut self, text: &str) {
+        self.prompt_caret = text.chars().count();
+    }
+
     pub(super) fn begin_save_prompt(&mut self) {
         if let Some(path) = self.path.clone() {
             match self.commit_save_with_backup(&path) {
@@ -599,9 +609,9 @@ impl App {
             }
             return;
         }
-        self.modal = Some(Modal::SavePrompt {
-            path: "site.json".to_string(),
-        });
+        let path = "site.json".to_string();
+        self.arm_prompt(&path);
+        self.modal = Some(Modal::SavePrompt { path });
     }
 
     pub(super) fn current_page(&self) -> &dd_siteforge_core::model::Page {

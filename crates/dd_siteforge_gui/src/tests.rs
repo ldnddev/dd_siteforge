@@ -537,11 +537,15 @@ fn palette_holds_init_and_f2_opens_appearance(cx: &mut TestAppContext) {
         assert!(text.contains("settings-page:Window"), "{text}");
         assert!(text.contains("Density Comfortable"), "{text}");
         assert!(text.contains("Vim keys on"), "{text}");
+        assert!(text.contains("Reduced motion off"), "{text}");
         shell.set_density(crate::settings::Density::Compact);
         shell.set_vim_keys(false);
         let text = shell.visible_text();
         assert!(text.contains("Density Compact"), "{text}");
         assert!(text.contains("Vim keys off"), "{text}");
+        shell.set_reduced_motion(true);
+        assert!(shell.visible_text().contains("Reduced motion on"));
+        shell.set_reduced_motion(false);
         shell.handle_key("tab");
         let text = shell.visible_text();
         assert!(text.contains("settings-page:Help"), "{text}");
@@ -2192,5 +2196,18 @@ fn inspector_browse_page_picker_collection_and_switch(cx: &mut TestAppContext) {
     click_selector(&mut visual, "switch-divider");
     with_shell(handle, &mut visual, |shell| {
         assert_eq!(shell.focused_text(), "true");
+    });
+}
+
+#[gpui::test]
+fn idle_tick_does_not_request_another_frame(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        let _ = shell.tick();
+        assert!(
+            !shell.tick(),
+            "an idle editor must not repaint on every 250 ms tick"
+        );
     });
 }

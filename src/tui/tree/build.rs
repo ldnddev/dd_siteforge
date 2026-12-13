@@ -326,6 +326,21 @@ impl App {
         rows
     }
 
+    /// At 80 columns and under, the five long ids use a short name.
+    /// Wider frames and every other id stay on the framework id.
+    fn shown_layout_name(&self, id: &str) -> String {
+        if (1..=80).contains(&self.frame_cols) {
+            match id {
+                "dd-rich_text" | "dd-section" | "dd-hero" | "dd-cta" | "dd-oembed" => {
+                    short_framework_name(id)
+                }
+                other => other.to_string(),
+            }
+        } else {
+            id.to_string()
+        }
+    }
+
     pub(in crate::tui) fn tree_row_label(&self, row: &TreeRow) -> String {
         match &row.kind {
             TreeRowKind::SiteRoot => "Site settings".to_string(),
@@ -347,7 +362,13 @@ impl App {
                 } else {
                     "[+]"
                 };
-                format!("  {} {} dd-section ({})", section_i + 1, marker, section.id)
+                format!(
+                    "  {} {} {} ({})",
+                    section_i + 1,
+                    marker,
+                    self.shown_layout_name("dd-section"),
+                    section.id
+                )
             }
             TreeRowKind::HeaderColumn {
                 section_idx,
@@ -377,7 +398,7 @@ impl App {
                 let comp_i =
                     (*component_idx).min(section.columns[col_i].components.len().saturating_sub(1));
                 let component = &section.columns[col_i].components[comp_i];
-                let label = component_label(component);
+                let label = self.shown_layout_name(component_label(component));
                 format!("      - {} {}", comp_i + 1, label)
             }
             TreeRowKind::FooterRoot => {
@@ -387,7 +408,12 @@ impl App {
                 let section_i =
                     (*section_idx).min(self.site.footer.sections.len().saturating_sub(1));
                 let section = &self.site.footer.sections[section_i];
-                format!("  {} dd-section ({})", section_i + 1, section.id)
+                format!(
+                    "  {} {} ({})",
+                    section_i + 1,
+                    self.shown_layout_name("dd-section"),
+                    section.id
+                )
             }
             TreeRowKind::FooterColumn {
                 section_idx,
@@ -417,25 +443,33 @@ impl App {
                 let comp_i =
                     (*component_idx).min(section.columns[col_i].components.len().saturating_sub(1));
                 let component = &section.columns[col_i].components[comp_i];
-                let label = component_label(component);
+                let label = self.shown_layout_name(component_label(component));
                 format!("      - {} {}", comp_i + 1, label)
             }
             TreeRowKind::PageHead => {
                 let page = self.current_page();
                 format!("[HEAD] {}", page.head.title)
             }
-            TreeRowKind::Hero { node_idx } => format!("{}. dd-hero", node_idx + 1),
+            TreeRowKind::Hero { node_idx } => {
+                format!("{}. {}", node_idx + 1, self.shown_layout_name("dd-hero"))
+            }
             TreeRowKind::Section { node_idx } => {
                 let page = self.current_page();
                 let PageNode::Section(section) = &page.nodes[*node_idx] else {
-                    return format!("{}. dd-section", node_idx + 1);
+                    return format!("{}. {}", node_idx + 1, self.shown_layout_name("dd-section"));
                 };
                 let marker = if self.is_section_expanded(*node_idx) {
                     "[-]"
                 } else {
                     "[+]"
                 };
-                format!("{}. {} dd-section ({})", node_idx + 1, marker, section.id)
+                format!(
+                    "{}. {} {} ({})",
+                    node_idx + 1,
+                    marker,
+                    self.shown_layout_name("dd-section"),
+                    section.id
+                )
             }
             TreeRowKind::Column {
                 node_idx,
@@ -469,7 +503,7 @@ impl App {
                 let comp_i =
                     (*component_idx).min(columns[col_i].components.len().saturating_sub(1));
                 let component = &columns[col_i].components[comp_i];
-                let label = component_label(component);
+                let label = self.shown_layout_name(component_label(component));
                 if matches!(
                     component,
                     dd_siteforge_core::model::SectionComponent::Accordion(_)

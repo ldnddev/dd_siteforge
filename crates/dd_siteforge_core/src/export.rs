@@ -17,7 +17,15 @@ const GRUNT_ASSET_DIRS: &[&str] = &["css", "js", "fonts", "favicon", "vendors"];
 pub struct ExportReport {
     pub pages: usize,
     pub wrote_404: bool,
+    /// HTML pages written this run, including a generated 404.
+    pub pages_written: usize,
+    /// Files copied from `source/images`, ignoring dotfiles such as `.gitkeep`.
+    pub images_copied: usize,
+    /// Previous manifest entries this run did not write and therefore deleted.
+    pub obsolete_removed: usize,
 }
+
+const EXPORT_MANIFEST: &str = ".siteforge-export.json";
 
 pub fn export_site(
     site: &Site,
@@ -32,10 +40,118 @@ pub fn export_site(
     write_search_index(site, output_dir)?;
     write_robots(site, output_dir)?;
     let wrote_404 = write_404_if_missing(site, output_dir, site_root)?;
+    let written = recorded_outputs(site, wrote_404);
+    let obsolete_removed = prune_stale_outputs(output_dir, &written)?;
+    write_manifest(output_dir, &written)?;
+    let pages_written = written.iter().filter(|rel| rel.ends_with(".html")).count();
     Ok(ExportReport {
         pages: site.pages.len(),
         wrote_404,
+        pages_written,
+        images_copied: count_source_images(site_root),
+        obsolete_removed,
     })
+}
+
+fn count_source_images(site_root: Option<&Path>) -> usize {
+    let Some(root) = site_root else {
+        return 0;
+    };
+    count_files(&root.join("source").join("images"))
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Page HTML plus the shared files this exporter owns.
+fn recorded_outputs(site: &Site, wrote_404: bool) -> Vec<String> {
+    let mut files: Vec<String> = site
+        .pages
+        .iter()
+        .map(|page| page_file_name(&page.slug, site.pretty_urls))
+        .collect();
+    files.push("sitemap.xml".to_string());
+    files.push("search-index.json".to_string());
+    files.push("robots.txt".to_string());
+    if wrote_404 {
+        files.push(page_file_name("404", false));
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct ExportManifest {
+    files: Vec<String>,
+}
+
+/// Delete files the previous manifest recorded that this run did not write.
+/// Files never listed, such as a hand-placed `notes.txt`, stay.
+fn prune_stale_outputs(output_dir: &Path, written: &[String]) -> anyhow::Result<usize> {
+    let path = output_dir.join(EXPORT_MANIFEST);
+    let previous: ExportManifest = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let keep: std::collections::HashSet<&str> = written.iter().map(String::as_str).collect();
+    let mut removed = 0usize;
+    for rel in previous.files {
+        if keep.contains(rel.as_str()) {
+            continue;
+        }
+        let Some(dest) = join_inside(output_dir, &rel) else {
+            continue;
+        };
+        if !dest.is_file() {
+            continue;
+        }
+        fs::remove_file(&dest)
+            .with_context(|| format!("failed to remove stale export '{}'", dest.display()))?;
+        removed += 1;
+        let mut parent = dest.parent();
+        while let Some(dir) = parent {
+            if dir == output_dir {
+                break;
+            }
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
+    }
+    Ok(removed)
+}
+
+fn write_manifest(output_dir: &Path, written: &[String]) -> anyhow::Result<()> {
+    let manifest = ExportManifest {
+        files: written.to_vec(),
+    };
+    let bytes = serde_json::to_vec_pretty(&manifest).context("failed to encode export manifest")?;
+    write_inside(output_dir, EXPORT_MANIFEST, &bytes).context("failed to write export manifest")
 }
 
 /// Copy Grunt output (`<site>/web/assets/{css,js,fonts,favicon,vendors}`)
@@ -481,6 +597,44 @@ mod tests {
             "css comes from grunt, not a bundled pack"
         );
         std::fs::remove_dir_all(&out).ok();
+    }
+
+    #[test]
+    fn export_removes_only_files_this_exporter_wrote() {
+        let out = tmp_dir("dd_export_prune");
+        let mut site = Site::starter();
+        site.pages.push(crate::model::Page::from_template(
+            "About",
+            crate::model::PageTemplate::Blank,
+        ));
+        export_site(&site, &out, None).expect("first export");
+        assert!(out.join("about.html").is_file());
+        fs::write(out.join("notes.txt"), b"keep").unwrap();
+        site.pages.pop();
+        let report = export_site(&site, &out, None).expect("second export");
+        assert!(
+            !out.join("about.html").is_file(),
+            "deleted page html is gone"
+        );
+        assert_eq!(fs::read(out.join("notes.txt")).unwrap(), b"keep");
+        assert_eq!(report.obsolete_removed, 1);
+        assert!(report.pages_written >= 1);
+
+        site.pages.push(crate::model::Page::from_template(
+            "Blog",
+            crate::model::PageTemplate::Blank,
+        ));
+        site.pretty_urls = false;
+        export_site(&site, &out, None).expect("file urls");
+        assert!(out.join("blog.html").is_file());
+        site.pretty_urls = true;
+        export_site(&site, &out, None).expect("pretty urls");
+        assert!(
+            !out.join("blog.html").is_file(),
+            "old file shape is removed"
+        );
+        assert!(out.join("blog/index.html").is_file());
+        let _ = fs::remove_dir_all(&out);
     }
 
     fn crate_source() -> std::path::PathBuf {

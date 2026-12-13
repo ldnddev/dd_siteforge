@@ -1,5 +1,6 @@
 //! Single-input, confirm, and validation modal painting.
 use super::super::*;
+use super::line::caret_line;
 use super::paint::form_field_label_line;
 use ratatui::text::Line;
 
@@ -36,7 +37,7 @@ impl App {
             .bg(self.theme.modal_background);
         let content = vec![
             form_field_label_line("Save file path", true, body_style, self.theme.error),
-            Line::styled(path.to_string(), body_style),
+            caret_line(path, self.prompt_caret, body_style),
             Line::styled(String::new(), body_style),
             Line::styled(config.footer_text, body_style),
         ];
@@ -178,39 +179,22 @@ impl App {
             width: content_w,
             height: 3,
         };
-        let input = Paragraph::new(value)
-            .style(
-                Style::default()
-                    .fg(self.theme.input_text_focus)
-                    .bg(self.theme.modal_background),
-            )
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .style(Style::default().bg(self.theme.modal_background))
-                    .border_style(Style::default().fg(self.theme.input_border_focus)),
-            );
+        let input_style = Style::default()
+            .fg(self.theme.input_text_focus)
+            .bg(self.theme.modal_background);
+        let at = self.prompt_caret.min(value.chars().count());
+        let input = Paragraph::new(caret_line(value, at, input_style)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .style(Style::default().bg(self.theme.modal_background))
+                .border_style(Style::default().fg(self.theme.input_border_focus)),
+        );
         frame.render_widget(input, input_area);
 
-        // Cursor inside the input box (one row below top border, after last char).
+        // Terminal cursor sits on the reversed cell, including a blank past the end.
         let max_x = input_area.x + input_area.width.saturating_sub(2);
-        let cursor_x = (input_area.x + 1 + value.chars().count() as u16).min(max_x);
+        let cursor_x = (input_area.x + 1 + at as u16).min(max_x);
         let cursor_y = input_area.y + 1;
-        // Paint a themed cursor cell so the cursor color follows the theme.
-        let cursor_cell = Paragraph::new(" ").style(
-            Style::default()
-                .fg(self.theme.modal_background)
-                .bg(self.theme.cursor),
-        );
-        frame.render_widget(
-            cursor_cell,
-            Rect {
-                x: cursor_x,
-                y: cursor_y,
-                width: 1,
-                height: 1,
-            },
-        );
         frame.set_cursor_position((cursor_x, cursor_y));
 
         // Footer hint row at the bottom of inner

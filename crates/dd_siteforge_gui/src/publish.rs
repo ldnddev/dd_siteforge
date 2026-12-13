@@ -62,14 +62,15 @@ pub fn run_export(site: &Site, root: &Path, rel: &str) -> Result<RanExport, Stri
 }
 
 pub fn export_toast(report: &ExportReport, display: &str) -> String {
-    if report.wrote_404 {
-        format!(
-            "Exported {} page(s) to {} (wrote 404.html)",
-            report.pages, display
-        )
+    let extra = if report.wrote_404 {
+        " (wrote 404.html)"
     } else {
-        format!("Exported {} page(s) to {}", report.pages, display)
-    }
+        ""
+    };
+    format!(
+        "Exported {} page(s) to {} · {} images · {} obsolete removed{extra}",
+        report.pages, display, report.images_copied, report.obsolete_removed
+    )
 }
 
 pub fn exporting_line(pages: usize, display: &str) -> String {

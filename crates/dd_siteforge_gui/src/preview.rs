@@ -1,8 +1,8 @@
 //! Preview opens in the default browser.
 //!
 //! The Phase 1 spike did not get a clean `wry`/`tao` helper (libEGL DRI3, and
-//! no Hyprland session). Phase 4 keeps that engine. A GPUI companion window
-//! holds Follow editor and Ctrl+R. The browser tab stays in sync through the
+//! no Hyprland session). A GPUI companion window holds Follow editor,
+//! Open, Copy URL, and Refresh (F5). The browser tab stays in sync through the
 //! preview server's reload and follow endpoints.
 
 use std::io;

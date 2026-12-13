@@ -13,21 +13,51 @@ const FOLLOW_PATH: &str = "/__siteforge/follow";
 const RELOAD_SNIPPET: &str = r#"<script>
 (function(){
   var last=null;
+  function norm(p){
+    p=(p||"").replace(/^\/+/,"").replace(/\/+$/,"");
+    if(p.slice(-11)==="/index.html") p=p.slice(0,-11).replace(/\/+$/,"");
+    else if(p==="index.html") p="";
+    else if(p.slice(-5)===".html") p=p.slice(0,-5);
+    return p;
+  }
   function tick(){
     fetch("/__siteforge/follow",{cache:"no-store"}).then(function(r){return r.text();}).then(function(path){
       if(!path) return;
-      var here=location.pathname.replace(/^\/+/,"");
-      if(here!==path) location.assign("/"+path);
-    }).catch(function(){});
-    fetch("/__siteforge/reload",{cache:"no-store"}).then(function(r){return r.text();}).then(function(t){
+      if(norm(location.pathname)!==norm(path)) location.assign("/"+path);
+    }).catch(function(){}).then(function(){
+      return fetch("/__siteforge/reload",{cache:"no-store"});
+    }).then(function(r){return r&&r.text?r.text():"";}).then(function(t){
+      if(!t) return;
       if(last===null) last=t;
       else if(t!==last) location.reload();
     }).catch(function(){});
-    setTimeout(tick,1000);
+    setTimeout(tick,300);
   }
   tick();
 })();
 </script>"#;
+
+/// Browser path and follow target name the same page, including pretty
+/// `/blog/` and file `blog/index.html` or `blog.html`.
+pub fn follow_same(here: &str, target: &str) -> bool {
+    normalize_follow(here) == normalize_follow(target)
+}
+
+fn normalize_follow(path: &str) -> String {
+    let mut text = path
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string();
+    if let Some(rest) = text.strip_suffix("/index.html") {
+        text = rest.trim_end_matches('/').to_string();
+    } else if text == "index.html" {
+        text.clear();
+    } else if let Some(rest) = text.strip_suffix(".html") {
+        text = rest.to_string();
+    }
+    text
+}
 
 pub struct StaticServer {
     pub port: u16,
@@ -122,6 +152,7 @@ fn handle_client(
     generation: &Arc<AtomicU64>,
     follow: &Arc<Mutex<String>>,
 ) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buf = [0u8; 4096];
     let n = stream.read(&mut buf)?;
     if n == 0 {
@@ -138,6 +169,7 @@ fn handle_client(
         stream.write_all(body)?;
         return Ok(());
     }
+    let head = request_is_head(&req);
     let path = parse_path(&req).unwrap_or("/");
     let root_path = root
         .lock()
@@ -151,7 +183,9 @@ fn handle_client(
             token.len()
         );
         stream.write_all(header.as_bytes())?;
-        stream.write_all(token.as_bytes())?;
+        if !head {
+            stream.write_all(token.as_bytes())?;
+        }
         return Ok(());
     }
     if path == FOLLOW_PATH {
@@ -161,7 +195,9 @@ fn handle_client(
             body.len()
         );
         stream.write_all(header.as_bytes())?;
-        stream.write_all(body.as_bytes())?;
+        if !head {
+            stream.write_all(body.as_bytes())?;
+        }
         return Ok(());
     }
 
@@ -194,8 +230,17 @@ fn handle_client(
         body.len()
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(&body)?;
+    if !head {
+        stream.write_all(&body)?;
+    }
     Ok(())
+}
+
+fn request_is_head(req: &str) -> bool {
+    req.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        == Some("HEAD")
 }
 
 fn html_cache_header(mime: &str) -> &'static str {
@@ -510,6 +555,39 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&outside).ok();
         std::fs::remove_file(&parent_secret).ok();
+    }
+
+    #[test]
+    fn follow_treats_pretty_and_file_paths_as_the_same_page() {
+        assert!(super::follow_same("/blog/", "blog/index.html"));
+        assert!(super::follow_same("/blog.html", "blog/index.html"));
+        assert!(super::follow_same("/", "index.html"));
+        assert!(!super::follow_same("/blog/", "about/index.html"));
+        assert!(RELOAD_SNIPPET.contains("setTimeout(tick,300)"));
+        assert!(RELOAD_SNIPPET.contains("index.html"));
+    }
+
+    #[test]
+    fn head_returns_headers_and_an_empty_body() {
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dd_serve_head_{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<h1>hi</h1>").unwrap();
+        let server = StaticServer::start(dir.clone()).expect("bind");
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream
+            .write_all(b"HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut buf = String::new();
+        stream.read_to_string(&mut buf).unwrap();
+        assert!(buf.starts_with("HTTP/1.1 200"), "{buf}");
+        assert!(buf.contains("Content-Length:"), "{buf}");
+        let body = buf.split("\r\n\r\n").nth(1).unwrap_or("missing");
+        assert!(body.is_empty(), "{buf}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn http_get(port: u16, path: &str) -> String {

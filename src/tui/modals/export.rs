@@ -21,19 +21,9 @@ impl App {
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.commit_export_path_from_prompt(path)
             }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
-                self.modal = Some(Modal::ExportPathPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::ExportPathPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
             _ => {
+                let mut path = path;
+                super::line::apply_line_key(&mut path, &mut self.prompt_caret, &key);
                 self.modal = Some(Modal::ExportPathPrompt { path });
                 Some(ModalResult::Continue)
             }
@@ -59,19 +49,9 @@ impl App {
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.commit_preview_path_from_prompt(path)
             }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
-                self.modal = Some(Modal::PreviewPathPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::PreviewPathPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
             _ => {
+                let mut path = path;
+                super::line::apply_line_key(&mut path, &mut self.prompt_caret, &key);
                 self.modal = Some(Modal::PreviewPathPrompt { path });
                 Some(ModalResult::Continue)
             }
@@ -220,9 +200,9 @@ impl App {
                 self.commit_preview_to(dir);
             }
             _ => {
-                self.modal = Some(Modal::PreviewPathPrompt {
-                    path: "./web/".to_string(),
-                });
+                let path = "./web/".to_string();
+                self.arm_prompt(&path);
+                self.modal = Some(Modal::PreviewPathPrompt { path });
             }
         }
     }
@@ -246,9 +226,9 @@ impl App {
                 self.commit_export_to(dir);
             }
             _ => {
-                self.modal = Some(Modal::ExportPathPrompt {
-                    path: "./web/".to_string(),
-                });
+                let path = "./web/".to_string();
+                self.arm_prompt(&path);
+                self.modal = Some(Modal::ExportPathPrompt { path });
             }
         }
     }

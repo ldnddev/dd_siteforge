@@ -27,9 +27,14 @@ impl App {
         frame.render_widget(modal_block.clone(), area);
         let inner = modal_block.inner(area);
 
-        let search_text = format!("Search: {}", query);
-        let search =
-            Paragraph::new(search_text).style(Style::default().fg(self.theme.text_primary));
+        let prefix = "Search: ";
+        let shown = format!("{prefix}{query}");
+        let at = prefix.chars().count() + self.prompt_caret.min(query.chars().count());
+        let search = Paragraph::new(super::line::caret_line(
+            &shown,
+            at,
+            Style::default().fg(self.theme.text_primary),
+        ));
         frame.render_widget(
             search,
             Rect {

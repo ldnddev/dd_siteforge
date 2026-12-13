@@ -46,6 +46,7 @@ pub(in crate::tui) enum FindTarget {
 
 impl App {
     pub(in crate::tui) fn open_find(&mut self) {
+        self.arm_prompt("");
         self.modal = Some(Modal::Find {
             query: String::new(),
             selected: 0,
@@ -310,12 +311,6 @@ impl App {
                 });
                 Some(ModalResult::Continue)
             }
-            KeyCode::Backspace => {
-                let mut query = query;
-                query.pop();
-                self.modal = Some(Modal::Find { query, selected: 0 });
-                Some(ModalResult::Continue)
-            }
             KeyCode::Enter => {
                 if let Some(hit) = hits.get(selected) {
                     let label = hit.label.clone();
@@ -329,9 +324,14 @@ impl App {
                     Some(ModalResult::Continue)
                 }
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Backspace
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::Char(_) => {
                 let mut query = query;
-                query.push(c);
+                super::modals::line::apply_line_key(&mut query, &mut self.prompt_caret, &key);
                 self.modal = Some(Modal::Find { query, selected: 0 });
                 Some(ModalResult::Continue)
             }

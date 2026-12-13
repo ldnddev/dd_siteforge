@@ -2338,7 +2338,11 @@ fn tier_b_add_item() {
         }
         _ => panic!("expected FormEdit"),
     };
-    assert_eq!(after, before + 1, "adding a subform item increases the count");
+    assert_eq!(
+        after,
+        before + 1,
+        "adding a subform item increases the count"
+    );
 }
 
 #[test]
@@ -5784,6 +5788,9 @@ const FOOTER_TOKEN_ALLOWLIST: &[&str] = &[
     "u:Undo-tree",
     "r:Col-id",
     "Ctrl+P:Preview",
+    "^P:Preview",
+    "^S:Save",
+    "?:More",
     "Ctrl+S:Save",
     "Tab:Field",
     "Shift:Select",
@@ -5857,17 +5864,99 @@ fn footer_hint_layouts_includes_f2() {
     for width in [60_u16, 80, 110] {
         assert_footer_hint_shape(&app.footer_hint(width), width);
     }
-    let layouts_scoped = "F1: Settings  /:Insert  Enter:Edit  d:Del  y:Copy  p:Paste  u:Undo-tree  r:Col-id  Ctrl+P:Preview  Ctrl+Q: Quit";
+    let at_80 = app.footer_hint(80);
+    assert!(at_80.contains("Enter:Edit"), "{at_80}");
+    assert!(at_80.contains("/:Insert"), "{at_80}");
+    assert!(at_80.contains("Ctrl+S:Save"), "{at_80}");
+    assert!(at_80.contains("Ctrl+P:Preview"), "{at_80}");
+    assert!(!at_80.contains("?:More"), "{at_80}");
+    assert!(!at_80.contains("y:Copy"), "{at_80}");
     let at_110 = app.footer_hint(110);
-    assert!(at_110.contains("y:Copy"), "{at_110}");
-    assert!(at_110.contains("p:Paste"), "{at_110}");
-    if layouts_scoped.chars().count() <= 110 {
-        assert!(at_110.contains("Ctrl+P:Preview"), "{at_110}");
+    assert!(at_110.contains("?:More"), "{at_110}");
+    assert!(at_110.contains("Ctrl+P:Preview"), "{at_110}");
+    assert!(!at_110.contains("y:Copy"), "{at_110}");
+    assert!(!at_110.contains("p:Paste"), "{at_110}");
+    assert!(at_110.contains("(mouse: click/scroll)"), "{at_110}");
+}
+
+#[test]
+fn prompt_caret_inserts_before_the_last_character() {
+    let mut app = App::new(
+        Site::starter(),
+        None,
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+    );
+    app.begin_save_prompt();
+    send_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::SavePrompt { path }) => assert_eq!(path, "site.jsoXn"),
+        other => panic!(
+            "expected save prompt, got {}",
+            other.as_ref().map(Modal::variant_name).unwrap_or("None")
+        ),
     }
-    let layouts_wide = format!("{layouts_scoped}  (mouse: click/scroll)");
-    if layouts_wide.chars().count() <= 110 {
-        assert!(at_110.contains("(mouse: click/scroll)"), "{at_110}");
-    }
+}
+
+#[test]
+fn narrow_frame_uses_rich_text_and_keeps_the_framework_id() {
+    let mut app = app_with_component(ComponentKind::RichText);
+    select_first_component_row(&mut app);
+    let backend = ratatui::backend::TestBackend::new(80, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw 80x24");
+    let rows = buffer_rows(terminal.backend().buffer());
+    let frame = rows.join("\n");
+    assert!(
+        frame.contains("My Site / Home / Rich text · Saved"),
+        "{frame}"
+    );
+    assert!(frame.contains("Enter:Edit"), "{frame}");
+    assert!(frame.contains("Ctrl+S:Save"), "{frame}");
+    let label = app
+        .build_tree_rows()
+        .iter()
+        .map(|row| app.tree_row_label(row))
+        .find(|label| label.contains("Rich text") || label.contains("dd-rich_text"))
+        .expect("rich text row");
+    assert!(label.contains("Rich text"), "{label}");
+    assert!(!label.contains("dd-rich_text"), "{label}");
+    let details = app.details_text(60).as_str();
+    assert!(details.contains("dd-rich_text"), "{details}");
+}
+
+#[test]
+fn drilled_card_title_is_a_breadcrumb() {
+    let mut app = app_with_component(ComponentKind::Card);
+    open_form_edit_on_page_component(&mut app);
+    tab_to_items_field(&mut app);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(drill_stack_len(&app), 1);
+    let (state, cursor_pos, scroll) = match &app.modal {
+        Some(Modal::FormEdit {
+            state,
+            cursor_pos,
+            scroll_offset,
+            ..
+        }) => (state.clone(), *cursor_pos, *scroll_offset),
+        _ => panic!("expected FormEdit"),
+    };
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| app.render_form_edit_modal(frame, &state, cursor_pos, None, scroll))
+        .expect("draw drilled form");
+    let rows = buffer_rows(terminal.backend().buffer());
+    let title = rows
+        .iter()
+        .find(|row| row.contains('›'))
+        .unwrap_or_else(|| panic!("missing breadcrumb in {rows:?}"));
+    assert!(
+        title.contains("Home › Section 1 › Column 1 › Card › Item 1"),
+        "{title}"
+    );
 }
 
 #[test]

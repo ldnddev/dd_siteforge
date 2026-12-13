@@ -29,6 +29,29 @@ pub(super) fn normalize_section_columns(section: &mut dd_siteforge_core::model::
     }
 }
 
+/// Readable name for a framework id. Tree rows keep the id except for the
+/// five narrow labels; the header and nested-form breadcrumb always use this.
+pub(super) fn short_framework_name(id: &str) -> String {
+    let special = match id {
+        "dd-cta" => Some("Call to action"),
+        "dd-oembed" => Some("Video embed"),
+        "dd-rich_text" => Some("Rich text"),
+        "dd-hero" => Some("Hero"),
+        "dd-section" => Some("Section"),
+        _ => None,
+    };
+    if let Some(name) = special {
+        return name.to_string();
+    }
+    let rest = id.strip_prefix("dd-").unwrap_or(id);
+    let spaced = rest.replace(['_', '-'], " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => spaced,
+    }
+}
+
 pub(super) fn component_search_haystack(kind: ComponentKind) -> String {
     let label = kind.label();
     let underscore = label.replace('-', "_");

@@ -10,6 +10,7 @@ enum OpenSiteAction {
 
 impl App {
     pub(in crate::tui) fn open_site_picker(&mut self) {
+        self.arm_prompt("");
         self.modal = Some(Modal::OpenSite {
             query: String::new(),
             selected: 0,
@@ -178,9 +179,14 @@ impl App {
                 });
                 Some(ModalResult::Continue)
             }
-            KeyCode::Backspace => {
+            KeyCode::Backspace
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::Char(_) => {
                 let mut query = query;
-                query.pop();
+                super::modals::line::apply_line_key(&mut query, &mut self.prompt_caret, &key);
                 self.modal = Some(Modal::OpenSite { query, selected: 0 });
                 Some(ModalResult::Continue)
             }
@@ -202,12 +208,6 @@ impl App {
                         Some(ModalResult::Continue)
                     }
                 }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut query = query;
-                query.push(c);
-                self.modal = Some(Modal::OpenSite { query, selected: 0 });
-                Some(ModalResult::Continue)
             }
             _ => {
                 self.modal = Some(Modal::OpenSite { query, selected });

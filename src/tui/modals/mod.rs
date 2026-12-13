@@ -4,6 +4,7 @@ use super::*;
 mod events;
 mod export;
 mod form_edit;
+pub(in crate::tui) mod line;
 mod paint;
 mod picker_paint;
 mod pickers;

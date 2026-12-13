@@ -97,6 +97,7 @@ struct Appearance {
 struct SettingsDrawer {
     density: &'static str,
     vim_on: bool,
+    reduced_motion: bool,
     source: String,
     status: String,
     save_label: String,
@@ -331,6 +332,7 @@ pub struct Shell {
     title_hover: Option<TitleHover>,
     title_hover_gen: u64,
     motion_id: Option<&'static str>,
+    motion_started: Option<Instant>,
     motion_gen: u64,
     save_rx: Option<
         Receiver<(
@@ -481,6 +483,7 @@ impl Shell {
             title_hover: None,
             title_hover_gen: 0,
             motion_id: None,
+            motion_started: None,
             motion_gen: 0,
             save_rx: None,
             save_path: None,
@@ -515,8 +518,9 @@ impl Shell {
                     .await;
                 let alive = this
                     .update(cx, |shell, cx| {
-                        shell.tick();
-                        cx.notify();
+                        if shell.tick() {
+                            cx.notify();
+                        }
                     })
                     .is_ok();
                 if !alive {
@@ -527,8 +531,9 @@ impl Shell {
         .detach();
     }
 
-    fn tick(&mut self) {
+    pub fn tick(&mut self) -> bool {
         let now = Instant::now();
+        let mut changed = false;
         if now.duration_since(self.last_theme_check) >= std::time::Duration::from_secs(2) {
             self.last_theme_check = now;
             // Skip the re-read while Settings is open so a live preview stays.
@@ -536,17 +541,51 @@ impl Shell {
                 // Spec 06 §7: theme apply is instant. No color tween.
                 self.theme_repaint = true;
                 self.play("theme-apply");
+                changed = true;
             }
         }
+        let saving = self.save_rx.is_some();
         self.enqueue_autosave(now);
-        self.poll_jobs();
+        if self.save_rx.is_some() != saving {
+            changed = true;
+        }
+        if self.poll_jobs() {
+            changed = true;
+        }
+        let notices = self.toasts.len();
         self.take_notice();
-        overlays::prune_expired(&mut self.toasts, now);
         self.note_theme_warning();
+        if self.toasts.len() != notices {
+            changed = true;
+        }
+        if overlays::prune_expired(&mut self.toasts, now) {
+            changed = true;
+        }
+        if self.advance_motion(now) {
+            changed = true;
+        }
+        if self.title_hover.is_some() && !self.settings.reduced_motion {
+            changed = true;
+        }
+        changed
+    }
+
+    fn advance_motion(&mut self, now: Instant) -> bool {
+        let Some(id) = self.motion_id else {
+            return false;
+        };
+        let ms = crate::motion::plan(id, self.settings.reduced_motion).duration_ms;
+        let started = self.motion_started.unwrap_or(now);
+        if ms == 0 || now.duration_since(started).as_millis() >= u128::from(ms) {
+            self.motion_id = None;
+            self.motion_started = None;
+        }
+        true
     }
 
     fn play(&mut self, id: &'static str) {
         self.motion_id = Some(id);
+        self.motion_started = Some(Instant::now());
         self.motion_gen = self.motion_gen.wrapping_add(1);
     }
 
@@ -2371,9 +2410,26 @@ impl Shell {
         }
     }
 
+    pub fn open_current_preview(&mut self) {
+        let url = self.preview_chrome().url;
+        if url.starts_with("http://") || url.starts_with("https://") {
+            self.launch_browser(&url);
+        }
+    }
+
     pub fn toggle_follow(&mut self) {
         self.preview_follow = !self.preview_follow;
         self.sync_follow();
+    }
+
+    pub fn preview_colors(&self) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+        let theme = &self.theme.gui;
+        (
+            crate::paint::token(theme, "surface.base"),
+            crate::paint::token(theme, "text.primary"),
+            crate::paint::token(theme, "text.secondary"),
+            crate::paint::token(theme, "border.subtle"),
+        )
     }
 
     pub fn preview_chrome(&self) -> PreviewChrome {
@@ -2469,10 +2525,12 @@ impl Shell {
         self.init_rx = Some(rx);
     }
 
-    pub fn poll_jobs(&mut self) {
+    pub fn poll_jobs(&mut self) -> bool {
+        let mut changed = false;
         if let Some(rx) = self.save_rx.as_ref() {
             match rx.try_recv() {
                 Ok((kind, result)) => {
+                    changed = true;
                     self.save_rx = None;
                     let finished_path = self.save_path.take();
                     let revision = self.save_revision;
@@ -2494,6 +2552,7 @@ impl Shell {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    changed = true;
                     self.save_rx = None;
                     self.save_path = None;
                     if let Some(doc) = self.document.as_mut() {
@@ -2509,6 +2568,7 @@ impl Shell {
         if let Some(rx) = self.build_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(message)) => {
+                    changed = true;
                     self.build_rx = None;
                     self.build_status = message.clone();
                     if let Some(server) = self.preview_server.as_ref() {
@@ -2517,12 +2577,14 @@ impl Shell {
                     self.toast(message);
                 }
                 Ok(Err(message)) => {
+                    changed = true;
                     self.build_rx = None;
                     self.build_status = message.clone();
                     self.toast(message);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    changed = true;
                     self.build_rx = None;
                     self.build_status = publish::BUILD_STOPPED.to_string();
                     self.toast(publish::BUILD_STOPPED);
@@ -2532,11 +2594,13 @@ impl Shell {
         if let Some(rx) = self.export_rx.as_ref() {
             match rx.try_recv() {
                 Ok(result) => {
+                    changed = true;
                     self.export_rx = None;
                     self.finish_export(result);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    changed = true;
                     self.export_rx = None;
                     self.finish_export(Err("Export failed: export thread stopped.".to_string()));
                 }
@@ -2545,21 +2609,25 @@ impl Shell {
         if let Some(rx) = self.init_rx.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(notes)) => {
+                    changed = true;
                     self.init_rx = None;
                     for note in notes {
                         self.toast(note);
                     }
                 }
                 Ok(Err(err)) => {
+                    changed = true;
                     self.init_rx = None;
                     self.toast(err);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    changed = true;
                     self.init_rx = None;
                 }
             }
         }
+        changed
     }
 
     fn key_path_sheet(&mut self, key: &str) {
@@ -5115,6 +5183,14 @@ impl Shell {
                     "Vim keys {}",
                     if self.settings.vim_keys { "on" } else { "off" }
                 ));
+                lines.push(format!(
+                    "Reduced motion {}",
+                    if self.settings.reduced_motion {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ));
                 lines.push("Comfortable".to_string());
                 lines.push("Compact".to_string());
             } else if self.settings_nav == 2 {
@@ -5821,6 +5897,7 @@ impl Shell {
                 crate::settings::Density::Compact => "Compact",
             },
             vim_on: self.settings.vim_keys,
+            reduced_motion: self.settings.reduced_motion,
             source: self.theme.label.clone(),
             status: self
                 .theme
@@ -5962,7 +6039,7 @@ impl Shell {
             return;
         }
         if self.settings_nav == 1 {
-            let last = 1usize;
+            let last = 2usize;
             match key {
                 "escape" => self.revert_appearance(),
                 "up" => self.settings_row = self.settings_row.saturating_sub(1),
@@ -6024,7 +6101,7 @@ impl Shell {
                 }
             }
         }
-        for label in ["Density", "Vim keys"] {
+        for label in ["Density", "Vim keys", "Reduced motion"] {
             if label.to_ascii_lowercase().contains(&query) {
                 hits.push(label.to_string());
             }
@@ -6043,9 +6120,9 @@ impl Shell {
         };
         self.settings_query_on = false;
         self.settings_query.clear();
-        if label == "Density" || label == "Vim keys" {
+        if let Some(row) = window_setting_row(&label) {
             self.settings_nav = 1;
-            self.settings_row = usize::from(label == "Vim keys");
+            self.settings_row = row;
             self.activate_window_row();
             return;
         }
@@ -6066,14 +6143,16 @@ impl Shell {
     }
 
     fn activate_window_row(&mut self) {
-        if self.settings_row == 0 {
-            let next = match self.settings.density {
-                crate::settings::Density::Comfortable => crate::settings::Density::Compact,
-                crate::settings::Density::Compact => crate::settings::Density::Comfortable,
-            };
-            self.set_density(next);
-        } else {
-            self.set_vim_keys(!self.settings.vim_keys);
+        match self.settings_row {
+            0 => {
+                let next = match self.settings.density {
+                    crate::settings::Density::Comfortable => crate::settings::Density::Compact,
+                    crate::settings::Density::Compact => crate::settings::Density::Comfortable,
+                };
+                self.set_density(next);
+            }
+            1 => self.set_vim_keys(!self.settings.vim_keys),
+            _ => self.set_reduced_motion(!self.settings.reduced_motion),
         }
     }
 
@@ -6333,6 +6412,13 @@ impl Shell {
             return;
         }
         self.revert_appearance();
+    }
+
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.settings.reduced_motion = on;
+        self.theme.metrics = self.theme.metrics.with_reduced_motion(on);
+        self.play("density-switch");
+        let _ = crate::settings::save_to(&self.settings_file, &self.settings);
     }
 
     pub fn set_vim_keys(&mut self, on: bool) {
@@ -7752,6 +7838,10 @@ fn settings_body(
             .child(section_gap())
             .child(keys_section(
                 cx, settings, secondary, selected, border, raised, text,
+            ))
+            .child(section_gap())
+            .child(motion_section(
+                cx, settings, secondary, selected, border, raised, text,
             ));
     }
     if settings.nav == 2 {
@@ -7791,7 +7881,7 @@ fn settings_result_labels(settings: &SettingsDrawer) -> Vec<String> {
             hits.push(row.label.clone());
         }
     }
-    for label in ["Density", "Vim keys"] {
+    for label in ["Density", "Vim keys", "Reduced motion"] {
         if label.to_ascii_lowercase().contains(&query) {
             hits.push(label.to_string());
         }
@@ -8042,6 +8132,15 @@ fn save_target_control(
         )
 }
 
+fn window_setting_row(label: &str) -> Option<usize> {
+    match label {
+        "Density" => Some(0),
+        "Vim keys" => Some(1),
+        "Reduced motion" => Some(2),
+        _ => None,
+    }
+}
+
 fn pick_save_target(shell: &mut Shell, label: &str) {
     let current = shell
         .appearance
@@ -8156,6 +8255,59 @@ fn keys_section(
             )
             .child(settings_line(
                 "On by default. j / k move, g / G jump to the first or last row, and h / l collapse or expand, in the outline and the page tree.".to_string(),
+                secondary,
+            )),
+    )
+}
+
+fn motion_section(
+    cx: &mut Context<Shell>,
+    settings: &SettingsDrawer,
+    secondary: gpui::Hsla,
+    selected: gpui::Hsla,
+    border: gpui::Hsla,
+    raised: gpui::Hsla,
+    text: gpui::Hsla,
+) -> gpui::Div {
+    let on = settings.reduced_motion;
+    outlined(
+        "Motion",
+        border,
+        raised,
+        text,
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("reduced-motion")
+                    .debug_selector(|| "reduced-motion".to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h(px(16.0))
+                            .px(px(2.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .bg(if on { selected } else { secondary })
+                            .when(on, |track| track.justify_end())
+                            .child(div().size(px(12.0)).rounded(px(6.0)).bg(gpui::white())),
+                    )
+                    .child("Reduced motion")
+                    .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                        let on = !shell.settings.reduced_motion;
+                        shell.set_reduced_motion(on);
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+            .child(settings_line(
+                "Stops title scroll and shortens transitions. Saved on this machine.".to_string(),
                 secondary,
             )),
     )

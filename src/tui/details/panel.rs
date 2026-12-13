@@ -11,6 +11,7 @@ fn is_footer_chrome(part: &str) -> bool {
             | "Esc: Close"
             | "Esc:Cancel"
             | "Ctrl+S:Save"
+            | "^S:Save"
             | "^Q:Quit"
             | "Ctrl+Q: Quit"
     )
@@ -81,32 +82,21 @@ impl App {
                     }
                 }
                 SidebarSection::Layouts => {
-                    if width < 80 {
-                        parts.push(quit);
-                        parts.push("Enter:Edit");
-                    } else if width < 110 {
-                        parts.extend_from_slice(&[
-                            "/:Insert",
-                            "d:Del",
-                            "y:Copy",
-                            "p:Paste",
-                            "u:Undo-tree",
-                            "r:Col-id",
-                            quit,
-                        ]);
+                    // Edit, Insert, Save, Preview, then More. Drop removes the
+                    // rightmost action first, so More and Preview leave before Save.
+                    let (save, preview) = if width < 80 {
+                        ("^S:Save", "^P:Preview")
                     } else {
-                        parts.extend_from_slice(&[
-                            "/:Insert",
-                            "Enter:Edit",
-                            "d:Del",
-                            "y:Copy",
-                            "p:Paste",
-                            "u:Undo-tree",
-                            "r:Col-id",
-                            "Ctrl+P:Preview",
-                            quit,
-                        ]);
-                    }
+                        ("Ctrl+S:Save", "Ctrl+P:Preview")
+                    };
+                    parts.extend_from_slice(&[
+                        "Enter:Edit",
+                        "/:Insert",
+                        save,
+                        preview,
+                        "?:More",
+                        quit,
+                    ]);
                 }
                 SidebarSection::Details => {
                     if width < 80 {

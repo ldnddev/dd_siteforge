@@ -9,7 +9,7 @@ pub fn rows() -> &'static [Shortcut] {
 pub fn lines() -> Vec<String> {
     let mut out = vec![
         "Shortcut sheet".to_string(),
-        "Ctrl+R in the main window is redo. F5 refreshes the preview. Ctrl+R in the preview companion refreshes the preview.".to_string(),
+        "Ctrl+R is redo. F5 and the Refresh button refresh the preview.".to_string(),
     ];
     let mut section = "";
     for row in rows() {

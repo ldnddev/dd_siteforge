@@ -6,7 +6,8 @@ use std::process::Command;
 
 use ldnddev_theme::{
     FONT_DEFAULT, FontStack, GuiTheme, Metrics, OmarchyChoice, OmarchyColors, OmarchyPaths,
-    ParseMode, ThemeMode, ThemeSource, follow_stamp, load_colors, load_from_str, resolve_gui_theme,
+    Palette, ParseMode, Rgb, ThemeMode, ThemeSource, follow_stamp, load_colors, load_from_str,
+    resolve_gui_theme,
 };
 
 /// Last-resort palette when no Omarchy theme can be read. The shipped
@@ -27,24 +28,32 @@ pub struct LiveTheme {
 
 impl LiveTheme {
     pub fn load(paths: &OmarchyPaths, reduced_motion: bool) -> Self {
-        let (choice, label, warning) = read_choice();
-        let (colors, warning) = match &choice {
-            Some(choice) => match load_colors(paths, choice) {
-                Ok(colors) => (colors, warning),
+        let (palette, label, warning) = read_theme_file();
+        let choice = palette.as_ref().and_then(|palette| palette.omarchy.clone());
+        let (gui, warning) = match (&palette, &choice) {
+            (Some(palette), Some(choice)) => match load_colors(paths, choice) {
+                Ok(colors) => (resolve_gui_theme(&colors), warning),
                 Err(err) => (
-                    fallback_colors(),
-                    Some(format!("omarchy theme failed ({err}); using retro-82")),
+                    gui_from_palette(palette),
+                    Some(format!(
+                        "omarchy theme failed ({err}); using theme file colors"
+                    )),
                 ),
             },
-            None => (
-                fallback_colors(),
-                warning
-                    .or_else(|| Some("theme file has no omarchy: key; using retro-82".to_string())),
+            (Some(palette), None) => (
+                gui_from_palette(palette),
+                warning.or_else(|| {
+                    Some("theme file has no omarchy: key; using theme file colors".to_string())
+                }),
+            ),
+            (None, _) => (
+                resolve_gui_theme(&fallback_colors()),
+                warning.or_else(|| Some("using retro-82".to_string())),
             ),
         };
         let family = fc_match_monospace();
         Self {
-            gui: resolve_gui_theme(&colors),
+            gui,
             metrics: Metrics::standard().with_reduced_motion(reduced_motion),
             fonts: FontStack::from_family(&family),
             label,
@@ -81,7 +90,7 @@ impl LiveTheme {
     }
 }
 
-fn read_choice() -> (Option<OmarchyChoice>, String, Option<String>) {
+fn read_theme_file() -> (Option<Palette>, String, Option<String>) {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("dd_siteforge_theme.yml"));
@@ -98,7 +107,7 @@ fn read_choice() -> (Option<OmarchyChoice>, String, Option<String>) {
         };
         match load_from_str(&text, ParseMode::Lenient, ThemeSource::Local) {
             Ok(palette) => {
-                return (palette.omarchy.clone(), path.display().to_string(), None);
+                return (Some(palette), path.display().to_string(), None);
             }
             Err(err) => {
                 return (
@@ -110,6 +119,51 @@ fn read_choice() -> (Option<OmarchyChoice>, String, Option<String>) {
         }
     }
     (None, "built-in".to_string(), None)
+}
+
+/// GUI tokens from the YAML `colors` map the TUI already paints.
+/// retro-82 fills any token the file does not name.
+fn gui_from_palette(palette: &Palette) -> GuiTheme {
+    let mut theme = resolve_gui_theme(&fallback_colors());
+    const PAIRS: &[(&str, &str)] = &[
+        ("surface.base", "base_background"),
+        ("surface.panel", "body_background"),
+        ("surface.overlay", "modal_background"),
+        ("surface.raised", "selected_background"),
+        ("surface.input", "modal_background"),
+        ("text.primary", "text_primary"),
+        ("text.secondary", "text_secondary"),
+        ("text.placeholder", "text_disabled"),
+        ("text.accent", "text_active_focus"),
+        ("text.on-accent", "text_inverse"),
+        ("accent.fill", "text_active_focus"),
+        ("border.subtle", "border_default"),
+        ("border.card", "border_default"),
+        ("border.active", "border_active"),
+        ("border.input", "input_border_default"),
+        ("caret", "cursor"),
+        ("focus.ring", "input_border_focus"),
+    ];
+    for (token, key) in PAIRS {
+        let Some(rgb) = palette.get(key) else {
+            continue;
+        };
+        if let Some(slot) = theme.tokens.iter_mut().find(|item| item.name == *token) {
+            slot.hex = rgb.to_hex();
+            slot.rgb = rgb;
+            slot.slot = (*key).to_string();
+        }
+    }
+    if let Some(base) = palette.get("base_background") {
+        if light_surface(base) {
+            theme.mode = ThemeMode::Light;
+        }
+    }
+    theme
+}
+
+fn light_surface(color: Rgb) -> bool {
+    u16::from(color.r) + u16::from(color.g) + u16::from(color.b) > 380
 }
 
 fn fallback_colors() -> OmarchyColors {
@@ -164,6 +218,16 @@ mod tests {
         let family = fc_match_monospace();
         assert!(!family.is_empty());
         assert_ne!(family, "monospace");
+    }
+
+    #[test]
+    fn yaml_colors_fill_the_gui_when_omarchy_is_missing() {
+        let mut palette = Palette::builtin();
+        palette.set("base_background", Rgb::new(0x11, 0x22, 0x33));
+        palette.set("text_primary", Rgb::new(0xEE, 0xDD, 0xCC));
+        let theme = gui_from_palette(&palette);
+        assert_eq!(theme.token("surface.base").unwrap().hex, "#112233");
+        assert_eq!(theme.token("text.primary").unwrap().hex, "#EEDDCC");
     }
 
     #[test]

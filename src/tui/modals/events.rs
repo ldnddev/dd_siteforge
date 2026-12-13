@@ -57,26 +57,42 @@ impl App {
             }
             Some(Modal::SavePrompt { path }) => {
                 let mut path = path.clone();
-                path.push_str(&sanitize_paste(text, false));
+                super::line::insert_at_caret(
+                    &mut path,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
                 self.modal = Some(Modal::SavePrompt { path });
                 ModalResult::Continue
             }
             Some(Modal::RenamePagePrompt { title, page_idx }) => {
                 let mut title = title.clone();
                 let page_idx = *page_idx;
-                title.push_str(&sanitize_paste(text, false));
+                super::line::insert_at_caret(
+                    &mut title,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
                 self.modal = Some(Modal::RenamePagePrompt { title, page_idx });
                 ModalResult::Continue
             }
             Some(Modal::ExportPathPrompt { path }) => {
                 let mut path = path.clone();
-                path.push_str(&sanitize_paste(text, false));
+                super::line::insert_at_caret(
+                    &mut path,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
                 self.modal = Some(Modal::ExportPathPrompt { path });
                 ModalResult::Continue
             }
             Some(Modal::PreviewPathPrompt { path }) => {
                 let mut path = path.clone();
-                path.push_str(&sanitize_paste(text, false));
+                super::line::insert_at_caret(
+                    &mut path,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
                 self.modal = Some(Modal::PreviewPathPrompt { path });
                 ModalResult::Continue
             }
@@ -87,25 +103,34 @@ impl App {
                 self.modal = Some(Modal::ComponentPicker { query, selected });
                 ModalResult::Continue
             }
-            Some(Modal::OpenSite { query, selected }) => {
+            Some(Modal::OpenSite { query, .. }) => {
                 let mut query = query.clone();
-                let selected = *selected;
-                query.push_str(&sanitize_paste(text, false));
-                self.modal = Some(Modal::OpenSite { query, selected });
+                super::line::insert_at_caret(
+                    &mut query,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
+                self.modal = Some(Modal::OpenSite { query, selected: 0 });
                 ModalResult::Continue
             }
-            Some(Modal::Find { query, selected }) => {
+            Some(Modal::Find { query, .. }) => {
                 let mut query = query.clone();
-                let selected = *selected;
-                query.push_str(&sanitize_paste(text, false));
-                self.modal = Some(Modal::Find { query, selected });
+                super::line::insert_at_caret(
+                    &mut query,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
+                self.modal = Some(Modal::Find { query, selected: 0 });
                 ModalResult::Continue
             }
-            Some(Modal::Palette { query, selected }) => {
+            Some(Modal::Palette { query, .. }) => {
                 let mut query = query.clone();
-                let selected = *selected;
-                query.push_str(&sanitize_paste(text, false));
-                self.modal = Some(Modal::Palette { query, selected });
+                super::line::insert_at_caret(
+                    &mut query,
+                    &mut self.prompt_caret,
+                    &sanitize_paste(text, false),
+                );
+                self.modal = Some(Modal::Palette { query, selected: 0 });
                 ModalResult::Continue
             }
             Some(Modal::ImagePicker { .. }) => {
@@ -427,19 +452,9 @@ impl App {
                     }
                 }
             }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
-                self.modal = Some(Modal::SavePrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::SavePrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
             _ => {
+                let mut path = path;
+                super::line::apply_line_key(&mut path, &mut self.prompt_caret, &key);
                 self.modal = Some(Modal::SavePrompt { path });
                 Some(ModalResult::Continue)
             }
@@ -612,25 +627,12 @@ impl App {
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.commit_rename_page(title, page_idx)
             }
-            KeyCode::Backspace => {
-                let mut new_title = title;
-                new_title.pop();
-                self.modal = Some(Modal::RenamePagePrompt {
-                    title: new_title,
-                    page_idx,
-                });
+            _ => {
+                let mut title = title;
+                super::line::apply_line_key(&mut title, &mut self.prompt_caret, &key);
+                self.modal = Some(Modal::RenamePagePrompt { title, page_idx });
                 Some(ModalResult::Continue)
             }
-            KeyCode::Char(c) => {
-                let mut new_title = title;
-                new_title.push(c);
-                self.modal = Some(Modal::RenamePagePrompt {
-                    title: new_title,
-                    page_idx,
-                });
-                Some(ModalResult::Continue)
-            }
-            _ => Some(ModalResult::Continue),
         }
     }
 

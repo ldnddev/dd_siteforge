@@ -122,6 +122,47 @@ impl App {
         }
     }
 
+    /// Nested collection edits show Home › Section 2 › Column 1 › Card › Item 3.
+    fn form_window_title(&self, state: &editform::EditFormState) -> String {
+        let Some(Modal::FormEdit { drill_stack, .. }) = &self.modal else {
+            return format!("Edit Item -- {}", state.form.title);
+        };
+        if drill_stack.is_empty() || self.site.pages.is_empty() {
+            return format!("Edit Item -- {}", state.form.title);
+        }
+        let page = self.current_page();
+        let page_title = {
+            let title = page.head.title.trim();
+            if title.is_empty() {
+                page.slug.clone()
+            } else {
+                title.to_string()
+            }
+        };
+        let mut parts = vec![page_title];
+        if self.selected_region == SelectedRegion::Page {
+            if let Some(PageNode::Section(_)) = page.nodes.get(self.selected_node) {
+                let section_n = page
+                    .nodes
+                    .iter()
+                    .take(self.selected_node + 1)
+                    .filter(|node| matches!(node, PageNode::Section(_)))
+                    .count();
+                parts.push(format!("Section {section_n}"));
+                parts.push(format!("Column {}", self.selected_column + 1));
+            }
+        }
+        let component_id = drill_stack
+            .first()
+            .map(|frame| frame.parent_state.form.title)
+            .unwrap_or(state.form.title);
+        parts.push(short_framework_name(component_id));
+        if let Some(frame) = drill_stack.last() {
+            parts.push(format!("Item {}", frame.item_idx + 1));
+        }
+        parts.join(" › ")
+    }
+
     pub(in crate::tui) fn render_form_edit_modal(
         &self,
         frame: &mut ratatui::Frame,
@@ -143,7 +184,7 @@ impl App {
 
         // Outer border + title with solid modal background.
         let outer = Block::default()
-            .title(format!(" Edit Item -- {} ", state.form.title))
+            .title(format!(" {} ", self.form_window_title(state)))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(self.theme.modal_labels))
             .title_style(
@@ -671,10 +712,7 @@ impl App {
                 let items = state.sub_state.get(field.id).cloned().unwrap_or_default();
                 let selected = state.selected_sub_item.get(field.id).copied().unwrap_or(0);
                 let mut lines: Vec<String> = Vec::new();
-                lines.push(format!(
-                    "{} item(s) — Enter edit",
-                    items.len()
-                ));
+                lines.push(format!("{} item(s) — Enter edit", items.len()));
                 if items.is_empty() {
                     lines.push("  (no items)".to_string());
                 } else {

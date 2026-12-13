@@ -69,6 +69,7 @@ impl App {
             {
                 let idx = self.selected_page;
                 let current_title = self.site.pages[idx].head.title.clone();
+                self.arm_prompt(&current_title);
                 self.modal = Some(Modal::RenamePagePrompt {
                     title: current_title,
                     page_idx: idx,

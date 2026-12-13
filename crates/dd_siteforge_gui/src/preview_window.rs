@@ -1,9 +1,9 @@
-//! Companion preview window. The page itself opens in the default browser
-//! (Phase 1 spike). This window holds Follow editor and Ctrl+R.
+//! Companion preview window. The page itself opens in the default browser.
+//! Refresh is the button and F5. Ctrl+R stays redo in the main window.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, Render,
-    Styled, Window, div, prelude::*, px,
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    ParentElement, Render, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::button::Button;
 
@@ -29,7 +29,11 @@ impl Focusable for PreviewPane {
 
 impl Render for PreviewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chrome = self.shell.read(cx).preview_chrome();
+        let (chrome, base, text, secondary, border) = {
+            let shell = self.shell.read(cx);
+            let (base, text, secondary, border) = shell.preview_colors();
+            (shell.preview_chrome(), base, text, secondary, border)
+        };
         let title = windows::preview_title(&chrome.site_name);
         window.set_window_title(&title);
         let follow = if chrome.follow {
@@ -37,12 +41,13 @@ impl Render for PreviewPane {
         } else {
             "Follow editor"
         };
+        let url = chrome.url.clone();
         div()
             .id("preview-window")
+            .debug_selector(|| "preview-window".to_string())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
-                let key = chord(event);
-                if key == "ctrl-r" || key == "f5" {
+                if chord(event) == "f5" {
                     pane.shell.update(cx, |shell, cx| {
                         shell.refresh_preview();
                         cx.notify();
@@ -54,8 +59,47 @@ impl Render for PreviewPane {
             .flex_col()
             .p(px(16.0))
             .gap(px(8.0))
+            .bg(base)
+            .text_color(text)
+            .border_1()
+            .border_color(border)
             .child(div().child(title))
-            .child(div().id("preview-url").child(chrome.url))
+            .child(
+                div()
+                    .id("preview-url")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_grow(1.0)
+                            .text_color(secondary)
+                            .child(url.clone()),
+                    )
+                    .child(
+                        Button::new("preview-open")
+                            .label("Open in browser")
+                            .debug_selector(|| "preview-open".to_string())
+                            .on_click(cx.listener(|pane, _: &gpui::ClickEvent, _, cx| {
+                                pane.shell.update(cx, |shell, cx| {
+                                    shell.open_current_preview();
+                                    cx.notify();
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("preview-copy")
+                            .label("Copy URL")
+                            .debug_selector(|| "preview-copy".to_string())
+                            .on_click({
+                                let url = url.clone();
+                                cx.listener(move |_pane, _: &gpui::ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            )
             .child(div().id("preview-state").child(chrome.status))
             .child(
                 Button::new("follow-editor")
@@ -70,6 +114,7 @@ impl Render for PreviewPane {
             .child(
                 Button::new("preview-refresh")
                     .label("Refresh")
+                    .debug_selector(|| "preview-refresh".to_string())
                     .on_click(cx.listener(|pane, _: &gpui::ClickEvent, _, cx| {
                         pane.shell.update(cx, |shell, cx| {
                             shell.refresh_preview();
