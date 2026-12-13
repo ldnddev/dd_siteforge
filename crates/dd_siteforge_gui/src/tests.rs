@@ -2083,3 +2083,114 @@ fn toasts_expire_and_undo_stays_until_clicked(cx: &mut TestAppContext) {
         assert!(!text.lines().any(|line| line == "Undo"), "{text}");
     });
 }
+
+#[gpui::test]
+fn inspector_click_places_the_caret_and_typing_replaces_a_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        shell.focus_inspector_field("parent_title");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("caret-cell-6").is_some());
+    click_selector(&mut visual, "caret-cell-6");
+    with_shell(handle, &mut visual, |shell| {
+        assert_eq!(shell.caret_index(), 6);
+        shell.handle_key("shift-right");
+        shell.handle_key("shift-right");
+        shell.handle_key("q");
+        assert_eq!(shell.focused_text(), "Build qth dd-framework");
+        assert!(!shell.focused_text().contains('▏'));
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("expand-parent_copy").is_some());
+    click_selector(&mut visual, "expand-parent_copy");
+    assert!(visual.debug_bounds("markdown-overlay").is_some());
+}
+
+#[gpui::test]
+fn inspector_browse_page_picker_collection_and_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    let mut site = Site::starter();
+    dd_siteforge_core::edits::insert_page_component(
+        &mut site,
+        0,
+        1,
+        0,
+        0,
+        dd_siteforge_core::component_kind::ComponentKind::Image,
+    )
+    .unwrap();
+    dd_siteforge_core::edits::insert_page_component(
+        &mut site,
+        0,
+        1,
+        0,
+        1,
+        dd_siteforge_core::component_kind::ComponentKind::Spacer,
+    )
+    .unwrap();
+    dd_siteforge_core::edits::insert_page_component(
+        &mut site,
+        0,
+        1,
+        0,
+        2,
+        dd_siteforge_core::component_kind::ComponentKind::Card,
+    )
+    .unwrap();
+    let PageNode::Section(section) = &mut site.pages[0].nodes[1] else {
+        panic!("section");
+    };
+    let SectionComponent::Image(image) = &mut section.columns[0].components[0] else {
+        panic!("image");
+    };
+    image.parent_image_url = "assets/images/thumb.png".to_string();
+    let images = dir.path().join("source/images");
+    std::fs::create_dir_all(&images).unwrap();
+    raster_file(&images, "thumb.png", 8, 6, image::ImageFormat::Png);
+    save_site(&path, &site).unwrap();
+
+    let (handle, mut visual) = draw_window(cx, opts(dir.path(), Some(path)));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("dd-image");
+        shell.focus_inspector();
+        shell.focus_inspector_field("parent_image_url");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("browse-parent_image_url").is_some());
+    assert!(visual.debug_bounds("image-thumb").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("8 × 6"));
+    });
+    click_selector(&mut visual, "browse-parent_image_url");
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Browse…"));
+        shell.focus_inspector_field("parent_link_url");
+    });
+    redraw(&mut visual);
+    click_selector(&mut visual, "page-picker-parent_link_url");
+    redraw(&mut visual);
+    click_selector(&mut visual, "page-option-0");
+    with_shell(handle, &mut visual, |shell| {
+        assert_eq!(shell.focused_text(), "index");
+        shell.set_vim_keys(false);
+        shell.select_outline_label("dd-card");
+        shell.focus_inspector();
+    });
+    redraw(&mut visual);
+    click_selector(&mut visual, "collection-add-items");
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Item added."));
+        shell.select_outline_label("dd-spacer");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("switch-divider").is_some());
+    click_selector(&mut visual, "switch-divider");
+    with_shell(handle, &mut visual, |shell| {
+        assert_eq!(shell.focused_text(), "true");
+    });
+}

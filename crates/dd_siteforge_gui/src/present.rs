@@ -252,6 +252,10 @@ pub struct FieldView {
     pub placeholder: bool,
     /// Enum choices for a dropdown. Empty for every other control, including toggles.
     pub options: Vec<String>,
+    /// Draft text before a filename or placeholder replaces `value`.
+    pub stored: String,
+    /// Declared default when `stored` differs from it.
+    pub reset: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1019,7 +1023,7 @@ fn components_line(
     FieldView {
         id: "components".to_string(),
         label: "Components".to_string(),
-        value,
+        value: value.clone(),
         required: false,
         chrome: FieldChrome::Text,
         error: None,
@@ -1028,6 +1032,8 @@ fn components_line(
         toolbar: false,
         placeholder: false,
         options: Vec::new(),
+        stored: value,
+        reset: None,
     }
 }
 
@@ -1094,9 +1100,7 @@ fn visible_fields(state: &EditFormState) -> Vec<FieldView> {
                 } else {
                     "JPG, PNG, WebP, GIF, SVG".to_string()
                 }),
-                FieldChrome::Collection => {
-                    Some("Enter edit".to_string())
-                }
+                FieldChrome::Collection => Some("Enter edit".to_string()),
                 _ => None,
             };
             let placeholder = match chrome {
@@ -1110,6 +1114,10 @@ fn visible_fields(state: &EditFormState) -> Vec<FieldView> {
                 }
                 _ => Vec::new(),
             };
+            let reset = declared_default(field.kind)
+                .filter(|default| *default != raw)
+                .map(str::to_string);
+            let stored = raw.clone();
             let value = if chrome == FieldChrome::Image && empty {
                 "Drop an image, or browse".to_string()
             } else if chrome == FieldChrome::Page && empty {
@@ -1133,6 +1141,8 @@ fn visible_fields(state: &EditFormState) -> Vec<FieldView> {
                 toolbar: chrome == FieldChrome::Markdown,
                 placeholder,
                 options,
+                stored,
+                reset,
             }
         })
         .collect()
@@ -1170,6 +1180,16 @@ fn collection_value(
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn declared_default(kind: FieldKind) -> Option<&'static str> {
+    match kind {
+        FieldKind::Text { default }
+        | FieldKind::Textarea { default, .. }
+        | FieldKind::Url { default }
+        | FieldKind::Enum { default, .. } => Some(default),
+        FieldKind::OptionalLinkTriple { .. } | FieldKind::SubForm { .. } => None,
+    }
 }
 
 fn file_name(stored: &str) -> String {

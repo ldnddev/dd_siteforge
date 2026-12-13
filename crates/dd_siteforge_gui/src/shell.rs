@@ -18,10 +18,10 @@ use dd_siteforge_core::session;
 use dd_siteforge_core::storage::{self, checkpoint_path};
 use dd_siteforge_core::validate::validate_site_with_root;
 use gpui::{
-    Animation, AnimationExt, App, ClickEvent, Context, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
-    prelude::*, px,
+    Animation, AnimationExt, App, ClickEvent, ClipboardItem, Context, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use std::sync::mpsc::Receiver;
@@ -347,6 +347,19 @@ pub struct Shell {
     quit_after_save: bool,
     /// Why quit could not save the open draft. Shown in the quit dialog.
     quit_block: Option<String>,
+    /// Page-link menu open for this field id.
+    page_open: Option<String>,
+    /// Image field under an active file drag.
+    image_drop: Option<String>,
+    /// Pointer drag that is growing a text selection.
+    caret_drag: Option<CaretDrag>,
+    /// The click that ends a drag must not collapse the range.
+    caret_suppress_click: bool,
+}
+
+struct CaretDrag {
+    field: String,
+    moved: bool,
 }
 
 impl Shell {
@@ -475,6 +488,10 @@ impl Shell {
             pending_save: None,
             quit_after_save: false,
             quit_block: None,
+            page_open: None,
+            image_drop: None,
+            caret_drag: None,
+            caret_suppress_click: false,
         };
         if let Some(path) = opts.path {
             shell.open_site(&path);
@@ -976,6 +993,15 @@ impl Shell {
                                 lines.push(format!("editing {}", field.id));
                             }
                             lines.push(field.value.clone());
+                            if field.chrome == FieldChrome::Image {
+                                if let Some((width, height)) =
+                                    blueprint_image_file(&doc.path, &field.stored)
+                                        .as_ref()
+                                        .and_then(|path| crate::images::pixel_size(path))
+                                {
+                                    lines.push(format!("{width} × {height}"));
+                                }
+                            }
                             if let Some(meta) = &field.meta {
                                 lines.push(meta.clone());
                             }
@@ -3311,6 +3337,7 @@ impl Shell {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.paste_text(&text);
             }
+        } else if self.take_clipboard_chord(event, cx) {
         } else if let Some(text) = pasted_block(event) {
             self.paste_text(text);
         } else if !self.try_type_key(event) {
@@ -3437,6 +3464,209 @@ impl Shell {
     #[cfg(test)]
     pub fn focused_text(&self) -> String {
         self.draft_text()
+    }
+
+    #[cfg(test)]
+    pub fn caret_index(&self) -> usize {
+        self.edit.caret()
+    }
+
+    fn take_clipboard_chord(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let mods = event.keystroke.modifiers;
+        if !(mods.control || mods.platform) || mods.shift || mods.alt {
+            return false;
+        }
+        let key = event.keystroke.key.to_ascii_lowercase();
+        let cut = key == "x";
+        if key != "c" && !cut {
+            return false;
+        }
+        if self.screen != Screen::Editor
+            || self.chrome_takes_keys()
+            || self.zone != Zone::Inspector
+            || !self.focused_text_field()
+        {
+            return false;
+        }
+        if cut {
+            if let Some(text) = self.edit.cut_selection() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        } else if let Some(text) = self.edit.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        true
+    }
+
+    fn prepare_text_field(&mut self, id: &str) {
+        self.keyboard_focus = true;
+        self.zone = Zone::Inspector;
+        self.open_current_draft();
+        let _ = self.focus_field_id(id);
+        self.show_field_tab(id);
+        self.enum_open = None;
+        self.page_open = None;
+    }
+
+    fn begin_caret_drag(&mut self, id: &str, index: usize, shift: bool, clicks: usize) {
+        self.prepare_text_field(id);
+        if clicks >= 2 {
+            let _ = self.edit.select_word_at(index);
+            self.caret_drag = None;
+            self.caret_suppress_click = true;
+            return;
+        }
+        if shift {
+            let _ = self.edit.extend_selection_to(index);
+        } else {
+            let _ = self.edit.place_caret(index);
+            let _ = self.edit.arm_selection();
+        }
+        self.caret_drag = Some(CaretDrag {
+            field: id.to_string(),
+            moved: false,
+        });
+    }
+
+    fn drag_caret_over(&mut self, id: &str, index: usize) -> bool {
+        let Some(drag) = &self.caret_drag else {
+            return false;
+        };
+        if drag.field != id || self.edit.caret() == index {
+            return false;
+        }
+        if let Some(drag) = &mut self.caret_drag {
+            drag.moved = true;
+        }
+        let _ = self.edit.extend_selection_to(index);
+        true
+    }
+
+    fn finish_caret_drag(&mut self) {
+        if self.caret_drag.as_ref().is_some_and(|drag| drag.moved) {
+            self.caret_suppress_click = true;
+        }
+        self.caret_drag = None;
+    }
+
+    fn click_caret(&mut self, id: &str, index: usize, shift: bool) {
+        if self.caret_suppress_click {
+            self.caret_suppress_click = false;
+            return;
+        }
+        self.prepare_text_field(id);
+        if shift {
+            let _ = self.edit.extend_selection_to(index);
+        } else {
+            let _ = self.edit.place_caret(index);
+        }
+    }
+
+    fn toggle_page_menu(&mut self, id: &str) {
+        self.keyboard_focus = true;
+        self.zone = Zone::Inspector;
+        self.open_current_draft();
+        let _ = self.focus_field_id(id);
+        self.show_field_tab(id);
+        self.enum_open = None;
+        if self.page_open.as_deref() == Some(id) {
+            self.page_open = None;
+        } else {
+            self.page_open = Some(id.to_string());
+        }
+    }
+
+    fn choose_page(&mut self, id: &str, slug: &str) {
+        self.prepare_text_field(id);
+        let before = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(id).to_string());
+        if self.edit.set_field(id, slug) && before.as_deref() != Some(slug) {
+            self.mark_open_draft_dirty();
+        }
+    }
+
+    fn reset_field(&mut self, id: &str, default: &str) {
+        self.prepare_text_field(id);
+        let before = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(id).to_string());
+        if self.edit.set_field(id, default) && before.as_deref() != Some(default) {
+            self.mark_open_draft_dirty();
+        }
+    }
+
+    fn open_expanded_markdown(&mut self, id: &str) {
+        self.prepare_text_field(id);
+        if !self.edit.active().is_some_and(|draft| draft.expanded) {
+            let _ = self.edit.toggle_expanded();
+        }
+    }
+
+    fn browse_image_field(&mut self, id: &str) {
+        self.prepare_text_field(id);
+        self.browse_focused_image();
+    }
+
+    fn drop_on_image(&mut self, id: &str, path: PathBuf) {
+        self.prepare_text_field(id);
+        self.awaiting_image = Some(id.to_string());
+        self.image_drop = None;
+        self.import_dropped(path, None);
+    }
+
+    fn note_image_drag(&mut self, id: &str, hovered: bool, dragging: bool) -> bool {
+        let next = if hovered && dragging {
+            Some(id.to_string())
+        } else if self.image_drop.as_deref() == Some(id) {
+            None
+        } else {
+            return false;
+        };
+        if self.image_drop == next {
+            return false;
+        }
+        self.image_drop = next;
+        true
+    }
+
+    fn collection_change(&mut self, id: &str, down: Option<bool>, remove: bool, add: bool) {
+        self.keyboard_focus = true;
+        self.zone = Zone::Inspector;
+        self.open_current_draft();
+        if !self.focus_field_id(id) {
+            return;
+        }
+        self.show_field_tab(id);
+        let change = if add {
+            self.edit.add_item()
+        } else if remove {
+            self.edit.remove_item()
+        } else if let Some(down) = down {
+            self.edit.move_item(down)
+        } else {
+            SubChange::Ignored
+        };
+        if matches!(
+            change,
+            SubChange::Added | SubChange::Removed | SubChange::MovedDown | SubChange::MovedUp
+        ) {
+            self.mark_open_draft_dirty();
+        }
+        self.toast_sub(change);
+    }
+
+    fn back_from_item(&mut self) {
+        match self.edit.save_item() {
+            Commit::ItemSaved => {
+                self.mark_open_draft_dirty();
+                self.toast("Item saved — editing parent.");
+            }
+            Commit::Blocked(message) | Commit::Failed(message) => self.toast(message),
+            Commit::Applied => {}
+        }
     }
 
     /// Insert clipboard or a multi-character key payload at the focused field.
@@ -3713,6 +3943,10 @@ impl Shell {
                 self.enter_inspector();
                 true
             }
+            "escape" if self.page_open.is_some() => {
+                self.page_open = None;
+                true
+            }
             "escape" if self.enum_open.is_some() => {
                 self.enum_open = None;
                 true
@@ -3761,11 +3995,13 @@ impl Shell {
             }
             "tab" | "down" => {
                 self.enum_open = None;
+                self.page_open = None;
                 self.edit.focus_next();
                 true
             }
             "shift-tab" | "up" => {
                 self.enum_open = None;
+                self.page_open = None;
                 self.edit.focus_prev();
                 true
             }
@@ -3777,9 +4013,53 @@ impl Shell {
                 self.edit.focus_prev();
                 true
             }
+            "shift-left" if self.focused_text_field() => {
+                let _ = self
+                    .edit
+                    .extend_selection_to(self.edit.caret().saturating_sub(1));
+                true
+            }
+            "shift-right" if self.focused_text_field() => {
+                let _ = self
+                    .edit
+                    .extend_selection_to(self.edit.caret().saturating_add(1));
+                true
+            }
+            "ctrl-shift-left" if self.focused_text_field() => {
+                let _ = self.edit.move_word(false, true);
+                true
+            }
+            "ctrl-shift-right" if self.focused_text_field() => {
+                let _ = self.edit.move_word(true, true);
+                true
+            }
+            "ctrl-left" if self.focused_text_field() => {
+                let _ = self.edit.move_word(false, false);
+                true
+            }
+            "ctrl-right" if self.focused_text_field() => {
+                let _ = self.edit.move_word(true, false);
+                true
+            }
+            "ctrl-a" if self.focused_text_field() => {
+                let _ = self.edit.select_all();
+                true
+            }
+            "ctrl-backspace" if self.focused_text_field() => {
+                let _ = self.edit.delete_word_backward();
+                true
+            }
+            "shift-home" if self.focused_text_field() => {
+                let _ = self.edit.extend_selection_to(0);
+                true
+            }
+            "shift-end" if self.focused_text_field() => {
+                let _ = self.edit.extend_selection_to(usize::MAX);
+                true
+            }
             "left" => {
                 if self.focused_text_field() {
-                    let _ = self.edit.move_caret(-1);
+                    let _ = self.edit.nudge_caret(-1);
                 } else {
                     self.edit.cycle_enum(false);
                     self.reveal_enum_menu();
@@ -3788,7 +4068,7 @@ impl Shell {
             }
             "right" => {
                 if self.focused_text_field() {
-                    let _ = self.edit.move_caret(1);
+                    let _ = self.edit.nudge_caret(1);
                 } else {
                     self.edit.cycle_enum(true);
                     self.reveal_enum_menu();
@@ -3854,8 +4134,12 @@ impl Shell {
                 if let Some(ch) = typed_char(other) {
                     if self.focused_text_field() {
                         let _ = self.edit.type_char(ch);
+                        return true;
                     }
-                    return true;
+                    // Collection letters (A, and the rest of the vim row) stay
+                    // available. Enums keep swallowing letters so they do not
+                    // filter the sidebar.
+                    return !self.focused_is_collection();
                 }
                 false
             }
@@ -4019,6 +4303,16 @@ impl Shell {
             self.portal_image(cx);
         }
         cx.notify();
+    }
+
+    fn focused_is_collection(&self) -> bool {
+        use dd_siteforge_core::editform::FieldKind;
+        self.edit.active().is_some_and(|draft| {
+            draft
+                .state
+                .focused()
+                .is_some_and(|field| matches!(field.kind, FieldKind::SubForm { .. }))
+        })
     }
 
     fn focused_is_toggle(&self) -> bool {
@@ -6438,6 +6732,19 @@ impl Render for Shell {
                 .or(view.tabs.first().copied())
         });
         let editing = self.editing_field();
+        let text_selection = self.edit.selection();
+        let page_slugs: Vec<String> = self
+            .document
+            .as_ref()
+            .map(|doc| {
+                doc.site
+                    .pages
+                    .iter()
+                    .map(|page| page.slug.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let image_drop = self.image_drop.clone();
         let show_backup_button = self.screen == Screen::Error && self.backup_available();
         let metrics = crate::density::metrics(self.settings.density);
         let title_scroll = TitleScroll {
@@ -6596,6 +6903,10 @@ impl Render for Shell {
                             family,
                             self.enum_open.clone(),
                             self.document.as_ref().map(|doc| doc.path.clone()),
+                            text_selection,
+                            page_slugs,
+                            image_drop,
+                            self.page_open.clone(),
                         ))
                     }),
             )
@@ -8218,6 +8529,10 @@ fn editor_body(
     family: gpui::SharedString,
     enum_open: Option<String>,
     site_json: Option<PathBuf>,
+    text_selection: Option<(usize, usize)>,
+    page_slugs: Vec<String>,
+    image_drop: Option<String>,
+    page_open: Option<String>,
 ) -> gpui::Div {
     let rows = sidebar.clone().map(|(rows, _)| rows).unwrap_or_default();
     let count = sidebar.clone().map(|(_, count)| count).unwrap_or_default();
@@ -8269,6 +8584,11 @@ fn editor_body(
                 focus,
                 &family,
                 enum_open.as_deref(),
+                text_selection,
+                &page_slugs,
+                site_json.as_deref(),
+                image_drop.as_deref(),
+                page_open.as_deref(),
             ))
         });
     div()
@@ -9652,6 +9972,11 @@ fn inspector_view(
     focus: gpui::Hsla,
     family: &gpui::SharedString,
     enum_open: Option<&str>,
+    text_selection: Option<(usize, usize)>,
+    page_slugs: &[String],
+    site_json: Option<&Path>,
+    image_drop: Option<&str>,
+    page_open: Option<&str>,
 ) -> gpui::Stateful<gpui::Div> {
     let Some(view) = view else {
         return div().id("inspector-empty").w(px(360.0)).bg(panel);
@@ -9713,6 +10038,7 @@ fn inspector_view(
         })
         .children(view.fields.iter().map(|field| {
             let caret = editing.and_then(|(id, caret)| (id == &field.id).then_some(*caret));
+            let selection = caret.and(text_selection);
             field_view(
                 field,
                 input,
@@ -9725,10 +10051,27 @@ fn inspector_view(
                 metrics,
                 family,
                 caret,
+                selection,
                 enum_open == Some(field.id.as_str()),
+                page_slugs,
+                site_json,
+                image_drop == Some(field.id.as_str()),
+                page_open == Some(field.id.as_str()),
                 cx,
             )
         }))
+        .when_some(view.back.clone(), |col, back| {
+            col.child(
+                Button::new("collection-back")
+                    .label(back)
+                    .debug_selector(|| "collection-back".to_string())
+                    .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                        shell.back_from_item();
+                        shell.refocus(window, cx);
+                        cx.notify();
+                    })),
+            )
+        })
 }
 
 /// Closed control shows the current value and a chevron. Open, it lists every option.
@@ -9852,7 +10195,12 @@ fn field_view(
     metrics: crate::density::Metrics,
     family: &gpui::SharedString,
     caret: Option<usize>,
+    selection: Option<(usize, usize)>,
     menu_open: bool,
+    pages: &[String],
+    site_json: Option<&Path>,
+    drop_hot: bool,
+    page_menu: bool,
     cx: &mut Context<Shell>,
 ) -> gpui::AnyElement {
     if field.chrome == FieldChrome::Select {
@@ -9888,7 +10236,14 @@ fn field_view(
             .border_color(if focused { focus } else { border })
             .rounded(px(4.0))
             .child(label.flex_1().min_w(px(0.0)))
-            .child(div().flex_shrink_0().child(field.value.clone()))
+            .child(switch_control(
+                &field.id,
+                &field.value,
+                focus,
+                border,
+                text,
+                cx,
+            ))
             .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                 shell.focus_field_from_click(&field_id, window, cx);
             }))
@@ -9918,19 +10273,15 @@ fn field_view(
     } else {
         field.value.clone()
     };
-    let shown = if single && show_caret.is_none() {
-        value_layout.clip.shown.clone()
-    } else if let Some(caret) = show_caret.filter(|_| !single) {
-        with_caret_mark(&source, caret)
-    } else if show_caret.is_some() {
+    let shown = if show_caret.is_some() {
         String::new()
+    } else if single {
+        value_layout.clip.shown.clone()
     } else {
         field.value.clone()
     };
     let tip = if single && show_caret.is_none() {
         value_layout.clip.tooltip.clone()
-    } else if !single && source.lines().count() > 4 {
-        Some(source.clone())
     } else {
         None
     };
@@ -9969,43 +10320,165 @@ fn field_view(
                 })
                 .bg(input)
                 .border_1()
-                .border_color(if focused { focus } else { border })
+                .border_color(if drop_hot {
+                    focus
+                } else if focused {
+                    focus
+                } else {
+                    border
+                })
+                .when(drop_hot, |row| row.border_2())
                 .rounded(px(4.0))
                 .text_color(value_color)
-                .when_some(show_caret.filter(|_| single), |row, caret| {
-                    let (before, after) = split_at_caret(&source, caret, max_chars);
-                    row.child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .items_center()
-                            .overflow_hidden()
-                            .child(before)
-                            .child(div().w(px(1.0)).h(px(14.0)).flex_shrink_0().bg(focus))
-                            .child(after),
-                    )
+                .when(drop_hot, |row| {
+                    row.debug_selector(|| "image-drop".to_string())
                 })
-                .when(show_caret.is_none() || !single, |row| row.child(shown))
+                .when_some(show_caret, |row, caret| {
+                    row.child(caret_text(
+                        &field.id, &source, caret, selection, single, max_chars, text, focus, cx,
+                    ))
+                })
+                .when(show_caret.is_none(), |row| row.child(shown))
                 .when_some(tip, |row, tip| {
                     row.tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
                 })
+                .when(image, |row| {
+                    let drop_id = field.id.clone();
+                    let hover_id = field.id.clone();
+                    let exit_id = field.id.clone();
+                    row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
+                        if shell.note_image_drag(&hover_id, *hovered, cx.has_active_drag()) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_file_drop_exit(cx.listener(move |shell, _: &gpui::FileDropEvent, _, cx| {
+                        if shell.note_image_drag(&exit_id, false, false) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(
+                        move |shell, paths: &gpui::ExternalPaths, _, cx| {
+                            if let Some(path) = paths.paths().first().cloned() {
+                                shell.drop_on_image(&drop_id, path);
+                            }
+                            cx.notify();
+                        },
+                    ))
+                })
                 .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
                     shell.focus_field_from_click(&value_id, window, cx);
                 })),
         )
+        .when(image, |col| {
+            let field_id = field.id.clone();
+            let thumb = site_json.and_then(|path| blueprint_image_file(path, &field.stored));
+            let dims = thumb
+                .as_ref()
+                .and_then(|path| crate::images::pixel_size(path));
+            col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(gpui::SharedString::from(format!("browse-{}", field.id)))
+                            .label("Browse…")
+                            .debug_selector({
+                                let id = field.id.clone();
+                                move || format!("browse-{id}")
+                            })
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.browse_image_field(&field_id);
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .when_some(thumb, |row, path| {
+                        row.child(
+                            img(path)
+                                .id(gpui::SharedString::from(format!(
+                                    "image-thumb-{}",
+                                    field.id
+                                )))
+                                .debug_selector(|| "image-thumb".to_string())
+                                .w(px(72.0))
+                                .h(px(48.0))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .when_some(dims, |row, (width, height)| {
+                        row.child(
+                            div()
+                                .text_color(secondary)
+                                .child(format!("{width} × {height}")),
+                        )
+                    }),
+            )
+        })
+        .when(field.chrome == FieldChrome::Page, |col| {
+            let field_id = field.id.clone();
+            col.child(
+                Button::new(gpui::SharedString::from(format!(
+                    "page-picker-{}",
+                    field.id
+                )))
+                .label("Pages")
+                .debug_selector({
+                    let id = field.id.clone();
+                    move || format!("page-picker-{id}")
+                })
+                .on_click(cx.listener(
+                    move |shell, _: &ClickEvent, window, cx| {
+                        shell.toggle_page_menu(&field_id);
+                        shell.refocus(window, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .when(page_menu, |col| {
+                col.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("page-list-{}", field.id)))
+                        .w_full()
+                        .max_h(px(metrics.input * 8.0))
+                        .overflow_y_scroll()
+                        .bg(input)
+                        .border_1()
+                        .border_color(border)
+                        .rounded(px(4.0))
+                        .children(pages.iter().enumerate().map(|(index, slug)| {
+                            let field_id = field.id.clone();
+                            let slug = slug.clone();
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "page-option-{}-{index}",
+                                    field.id
+                                )))
+                                .debug_selector(move || format!("page-option-{index}"))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .child(slug.clone())
+                                .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                    shell.choose_page(&field_id, &slug);
+                                    shell.refocus(window, cx);
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
+        })
         .when(field.toolbar, |col| {
             // S7: insert buttons only. The preview eye is not drawn.
             let field_id = field.id.clone();
             col.child(
-                div().flex().gap(px(8.0)).children(
-                    MarkdownInsert::BUTTONS
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(index, insert)| {
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .children(MarkdownInsert::BUTTONS.iter().copied().enumerate().map(
+                        |(index, insert)| {
                             let field_id = field_id.clone();
                             let label = insert.label().to_string();
                             div()
@@ -10017,8 +10490,38 @@ fn field_view(
                                     shell.focus.focus(window, cx);
                                     cx.notify();
                                 }))
-                        }),
-                ),
+                        },
+                    ))
+                    .child({
+                        let field_id = field.id.clone();
+                        Button::new(gpui::SharedString::from(format!("expand-{}", field.id)))
+                            .label("Expand")
+                            .debug_selector({
+                                let id = field.id.clone();
+                                move || format!("expand-{id}")
+                            })
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.open_expanded_markdown(&field_id);
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            }))
+                    }),
+            )
+        })
+        .when_some(field.reset.clone(), |col, default| {
+            let field_id = field.id.clone();
+            col.child(
+                Button::new(gpui::SharedString::from(format!("reset-{}", field.id)))
+                    .label("Reset")
+                    .debug_selector({
+                        let id = field.id.clone();
+                        move || format!("reset-{id}")
+                    })
+                    .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                        shell.reset_field(&field_id, &default);
+                        shell.refocus(window, cx);
+                        cx.notify();
+                    })),
             )
         })
         .when(field.meta.is_some(), |col| {
@@ -10101,6 +10604,39 @@ fn collection_field_view(
                     }
                 }))
         }))
+        .child({
+            let add_id = field.id.clone();
+            let remove_id = field.id.clone();
+            let up_id = field.id.clone();
+            let down_id = field.id.clone();
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(collection_button(
+                    cx,
+                    &field.id,
+                    "add",
+                    "Add",
+                    move |shell| shell.collection_change(&add_id, None, false, true),
+                ))
+                .child(collection_button(
+                    cx,
+                    &field.id,
+                    "delete",
+                    "Delete",
+                    move |shell| shell.collection_change(&remove_id, None, true, false),
+                ))
+                .child(collection_button(cx, &field.id, "up", "Up", move |shell| {
+                    shell.collection_change(&up_id, Some(false), false, false)
+                }))
+                .child(collection_button(
+                    cx,
+                    &field.id,
+                    "down",
+                    "Down",
+                    move |shell| shell.collection_change(&down_id, Some(true), false, false),
+                ))
+        })
         .when(field.meta.is_some(), |col| {
             col.child(
                 div()
@@ -10116,6 +10652,49 @@ fn collection_field_view(
             )
         })
         .into_any_element()
+}
+
+fn collection_button(
+    cx: &mut Context<Shell>,
+    field_id: &str,
+    action: &'static str,
+    label: &'static str,
+    apply: impl Fn(&mut Shell) + 'static,
+) -> impl IntoElement {
+    let selector = format!("collection-{action}-{field_id}");
+    Button::new(gpui::SharedString::from(selector.clone()))
+        .label(label)
+        .debug_selector(move || selector.clone())
+        .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+            apply(shell);
+            shell.refocus(window, cx);
+            cx.notify();
+        }))
+}
+
+fn switch_control(
+    field_id: &str,
+    value: &str,
+    on_color: gpui::Hsla,
+    off_color: gpui::Hsla,
+    thumb: gpui::Hsla,
+    _cx: &mut Context<Shell>,
+) -> gpui::Stateful<gpui::Div> {
+    let on = matches!(value.to_ascii_lowercase().as_str(), "true" | "on");
+    let selector = format!("switch-{field_id}");
+    div()
+        .id(gpui::SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .w(px(36.0))
+        .h(px(20.0))
+        .px(px(2.0))
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(10.0))
+        .bg(if on { on_color } else { off_color })
+        .when(on, |track| track.justify_end())
+        .child(div().w(px(16.0)).h(px(16.0)).rounded(px(8.0)).bg(thumb))
 }
 
 fn label_line(
@@ -10756,46 +11335,138 @@ fn shifted_char(key: &str) -> Option<char> {
     })
 }
 
-fn split_at_caret(value: &str, caret: usize, max_chars: usize) -> (String, String) {
-    let chars: Vec<char> = value.chars().collect();
-    let caret = caret.min(chars.len());
-    if max_chars == 0 || chars.len() <= max_chars {
-        return (
-            chars[..caret].iter().collect(),
-            chars[caret..].iter().collect(),
-        );
-    }
-    let mut start = caret.saturating_sub(max_chars / 2);
-    let mut end = (start + max_chars).min(chars.len());
-    if end.saturating_sub(start) < max_chars {
-        start = end.saturating_sub(max_chars);
-    }
-    if caret < start {
-        start = caret;
-        end = (start + max_chars).min(chars.len());
-    }
-    if caret > end {
-        end = caret;
-        start = end.saturating_sub(max_chars);
-    }
-    let mut before: String = chars[start..caret].iter().collect();
-    let mut after: String = chars[caret..end].iter().collect();
-    if start > 0 {
-        before.insert(0, '…');
-    }
-    if end < chars.len() {
-        after.push('…');
-    }
-    (before, after)
+fn caret_bar(focus: gpui::Hsla) -> gpui::Div {
+    div().w(px(1.0)).h(px(14.0)).flex_shrink_0().bg(focus)
 }
 
-fn with_caret_mark(value: &str, caret: usize) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    let caret = caret.min(chars.len());
-    let mut out: String = chars[..caret].iter().collect();
-    out.push('▏');
-    out.extend(chars[caret..].iter().copied());
-    out
+fn caret_text(
+    field_id: &str,
+    source: &str,
+    caret: usize,
+    selection: Option<(usize, usize)>,
+    single: bool,
+    max_chars: usize,
+    text_color: gpui::Hsla,
+    focus: gpui::Hsla,
+    cx: &mut Context<Shell>,
+) -> gpui::AnyElement {
+    let all: Vec<(usize, char)> = source.chars().enumerate().take(800).collect();
+    let len = all.len();
+    let caret = caret.min(len);
+    let (window_start, window_end) = if single && len > max_chars.max(1) {
+        let width = max_chars.max(1);
+        let mut start = caret.saturating_sub(width / 2);
+        let end = (start + width).min(len);
+        if end.saturating_sub(start) < width {
+            start = end.saturating_sub(width);
+        }
+        (start, end)
+    } else {
+        (0, len)
+    };
+    let mut lines: Vec<Vec<(usize, char)>> = vec![Vec::new()];
+    for (index, ch) in all
+        .into_iter()
+        .filter(|(index, _)| *index >= window_start && *index < window_end)
+    {
+        if ch == '\n' && !single {
+            lines.last_mut().expect("line").push((index, '\n'));
+            lines.push(Vec::new());
+        } else {
+            lines.last_mut().expect("line").push((index, ch));
+        }
+    }
+    let last = lines.len().saturating_sub(1);
+    let rows = lines.into_iter().enumerate().map(|(line_index, line)| {
+        let mut row = div().flex().items_center().min_w(px(0.0));
+        for (index, ch) in line {
+            if index == caret {
+                row = row.child(caret_bar(focus));
+            }
+            row = row.child(caret_cell(
+                cx, field_id, index, ch, selection, text_color, focus,
+            ));
+        }
+        if line_index == last {
+            if caret == len {
+                row = row.child(caret_bar(focus));
+            }
+            row = row.child(caret_hit(cx, field_id, len, true, text_color, focus));
+        }
+        row
+    });
+    div()
+        .flex()
+        .flex_col()
+        .min_w(px(0.0))
+        .children(rows)
+        .into_any_element()
+}
+
+fn caret_cell(
+    cx: &mut Context<Shell>,
+    field_id: &str,
+    index: usize,
+    ch: char,
+    selection: Option<(usize, usize)>,
+    text_color: gpui::Hsla,
+    focus: gpui::Hsla,
+) -> gpui::Stateful<gpui::Div> {
+    let selected = selection.is_some_and(|(from, to)| index >= from && index < to);
+    let label = if ch == '\n' {
+        String::new()
+    } else {
+        ch.to_string()
+    };
+    let wide = ch == '\n' || ch == ' ' || ch == '\t';
+    caret_hit(cx, field_id, index, wide, text_color, focus)
+        .when(selected, |cell| cell.bg(focus))
+        .child(label)
+}
+
+fn caret_hit(
+    cx: &mut Context<Shell>,
+    field_id: &str,
+    index: usize,
+    wide: bool,
+    text_color: gpui::Hsla,
+    _focus: gpui::Hsla,
+) -> gpui::Stateful<gpui::Div> {
+    let selector = format!("caret-cell-{index}");
+    let down_id = field_id.to_string();
+    let hover_id = field_id.to_string();
+    let click_id = field_id.to_string();
+    div()
+        .id(gpui::SharedString::from(format!(
+            "caret-{field_id}-{index}"
+        )))
+        .debug_selector(move || selector.clone())
+        .text_color(text_color)
+        .when(wide, |cell| cell.min_w(px(6.0)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
+                shell.begin_caret_drag(&down_id, index, event.modifiers.shift, event.click_count);
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |shell, _: &MouseUpEvent, _, cx| {
+                shell.finish_caret_drag();
+                cx.notify();
+            }),
+        )
+        .on_hover(cx.listener(move |shell, inside: &bool, _, cx| {
+            if *inside && shell.drag_caret_over(&hover_id, index) {
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
+            shell.click_caret(&click_id, index, event.modifiers().shift);
+            shell.refocus(window, cx);
+            cx.notify();
+        }))
 }
 
 fn region_name(region: &SideTarget) -> &'static str {

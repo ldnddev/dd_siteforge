@@ -29,6 +29,11 @@ pub fn long_edge(bytes: &[u8]) -> Option<u32> {
     Some(width.max(height))
 }
 
+/// Pixel size of a file on disk, when the image crate can read its header.
+pub fn pixel_size(path: &Path) -> Option<(u32, u32)> {
+    image::image_dimensions(path).ok()
+}
+
 /// Long edge when a dropped still PNG, JPEG, or WebP is over [`LONG_EDGE`].
 ///
 /// GIF, SVG, and every other extension never get the shrink offer, even when

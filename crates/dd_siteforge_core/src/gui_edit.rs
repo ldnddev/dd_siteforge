@@ -35,6 +35,8 @@ pub struct Draft {
     pub expanded: bool,
     /// Character index in the focused text, URL, or textarea value.
     caret: usize,
+    /// Anchor of a range selection. Equal to the caret when the range is empty.
+    selection: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +152,7 @@ impl GuiEdit {
             text_undo: None,
             expanded: false,
             caret: 0,
+            selection: None,
         });
         self.active = Some(key);
         if created {
@@ -214,6 +217,7 @@ impl GuiEdit {
         if focused_here {
             let len = draft.state.get(id).chars().count();
             draft.caret = draft.caret.min(len);
+            draft.selection = None;
         }
         true
     }
@@ -240,18 +244,27 @@ impl GuiEdit {
             .active()
             .map(|draft| draft.state.get(&id).to_string())
             .unwrap_or_default();
-        let caret = self.caret();
-        let (next, new_caret) = splice_range(&current, caret, caret, text);
+        let len = current.chars().count();
+        let caret = self.caret().min(len);
+        let (start, end) = self.selection().unwrap_or((caret, caret));
+        if start == end && text.is_empty() {
+            return false;
+        }
+        let (next, new_caret) = splice_range(&current, start, end, text);
         if !self.set_field(&id, next) {
             return false;
         }
         if let Some(draft) = self.active_mut() {
             draft.caret = new_caret;
+            draft.selection = None;
         }
         true
     }
 
     pub fn backspace_field(&mut self) -> bool {
+        if self.selection().is_some() {
+            return self.insert_at_caret("");
+        }
         let Some(id) = self.focused_text_id() else {
             return false;
         };
@@ -274,6 +287,9 @@ impl GuiEdit {
     }
 
     pub fn delete_forward(&mut self) -> bool {
+        if self.selection().is_some() {
+            return self.insert_at_caret("");
+        }
         let Some(id) = self.focused_text_id() else {
             return false;
         };
@@ -296,7 +312,164 @@ impl GuiEdit {
         true
     }
 
-    /// Move the text caret by `delta` characters. No-op on enums and collections.
+    /// Highlighted range, when the anchor and the caret differ.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let draft = self.active()?;
+        selection_range(draft.selection, draft.caret)
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (from, to) = self.selection()?;
+        let id = self.focused_text_id()?;
+        let current = self.active()?.state.get(&id);
+        Some(current.chars().skip(from).take(to - from).collect())
+    }
+
+    /// Move the caret to `index` and drop the highlight.
+    pub fn place_caret(&mut self, index: usize) -> bool {
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let len = self
+            .active()
+            .map(|draft| draft.state.get(&id).chars().count())
+            .unwrap_or(0);
+        let Some(draft) = self.active_mut() else {
+            return false;
+        };
+        draft.caret = index.min(len);
+        draft.selection = None;
+        true
+    }
+
+    /// Grow the highlight from the current anchor to `index`.
+    pub fn extend_selection_to(&mut self, index: usize) -> bool {
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let len = self
+            .active()
+            .map(|draft| draft.state.get(&id).chars().count())
+            .unwrap_or(0);
+        let Some(draft) = self.active_mut() else {
+            return false;
+        };
+        let caret = draft.caret.min(len);
+        if draft.selection.is_none() {
+            draft.selection = Some(caret);
+        }
+        draft.caret = index.min(len);
+        true
+    }
+
+    /// Remember the caret as a drag anchor. An empty range stays unpainted.
+    pub fn arm_selection(&mut self) -> bool {
+        if self.focused_text_id().is_none() {
+            return false;
+        }
+        let Some(draft) = self.active_mut() else {
+            return false;
+        };
+        draft.selection = Some(draft.caret);
+        true
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let len = self
+            .active()
+            .map(|draft| draft.state.get(&id).chars().count())
+            .unwrap_or(0);
+        let Some(draft) = self.active_mut() else {
+            return false;
+        };
+        draft.selection = Some(0);
+        draft.caret = len;
+        true
+    }
+
+    pub fn select_word_at(&mut self, index: usize) -> bool {
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let current = self
+            .active()
+            .map(|draft| draft.state.get(&id).to_string())
+            .unwrap_or_default();
+        let (start, end) = word_bounds_at(&current, index);
+        let Some(draft) = self.active_mut() else {
+            return false;
+        };
+        draft.selection = Some(start);
+        draft.caret = end.min(current.chars().count());
+        true
+    }
+
+    /// Left or right. A highlight collapses to its start or end.
+    pub fn nudge_caret(&mut self, delta: isize) -> bool {
+        if let Some((from, to)) = self.selection() {
+            return self.place_caret(if delta < 0 { from } else { to });
+        }
+        self.move_caret(delta)
+    }
+
+    /// Ctrl+Left / Ctrl+Right. `extend` keeps a Shift highlight.
+    pub fn move_word(&mut self, forward: bool, extend: bool) -> bool {
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let current = self
+            .active()
+            .map(|draft| draft.state.get(&id).to_string())
+            .unwrap_or_default();
+        let dest = if forward {
+            word_right(&current, self.caret())
+        } else {
+            word_left(&current, self.caret())
+        };
+        if extend {
+            self.extend_selection_to(dest)
+        } else {
+            self.place_caret(dest)
+        }
+    }
+
+    /// Ctrl+Backspace. Deletes the highlight, or the word before the caret.
+    pub fn delete_word_backward(&mut self) -> bool {
+        if self.selection().is_some() {
+            return self.insert_at_caret("");
+        }
+        let Some(id) = self.focused_text_id() else {
+            return false;
+        };
+        let current = self
+            .active()
+            .map(|draft| draft.state.get(&id).to_string())
+            .unwrap_or_default();
+        let caret = self.caret().min(current.chars().count());
+        let from = word_left(&current, caret);
+        if from >= caret {
+            return true;
+        }
+        let (next, new_caret) = splice_range(&current, from, caret, "");
+        if !self.set_field(&id, next) {
+            return false;
+        }
+        if let Some(draft) = self.active_mut() {
+            draft.caret = new_caret;
+            draft.selection = None;
+        }
+        true
+    }
+
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        self.insert_at_caret("").then_some(text)
+    }
+
+    /// Move the text caret by `delta` characters and drop any highlight.
     pub fn move_caret(&mut self, delta: isize) -> bool {
         let Some(id) = self.focused_text_id() else {
             return false;
@@ -309,6 +482,7 @@ impl GuiEdit {
             return false;
         };
         let current = draft.caret.min(len);
+        draft.selection = None;
         draft.caret = (current as isize + delta).clamp(0, len as isize) as usize;
         true
     }
@@ -378,12 +552,14 @@ impl GuiEdit {
     pub fn focus_next(&mut self) {
         if let Some(draft) = self.active_mut() {
             draft.state.focus_next();
+            snap_caret_to_end(draft);
         }
     }
 
     pub fn focus_prev(&mut self) {
         if let Some(draft) = self.active_mut() {
             draft.state.focus_prev();
+            snap_caret_to_end(draft);
         }
     }
 
@@ -849,6 +1025,60 @@ fn snap_caret_to_end(draft: &mut Draft) {
         .map(|field| draft.state.get(field.id).chars().count())
         .unwrap_or(0);
     draft.caret = len;
+    draft.selection = None;
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '\'')
+}
+
+fn word_left(s: &str, char_pos: usize) -> usize {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = char_pos.min(chars.len());
+    while i > 0 && !is_word_char(chars[i - 1]) {
+        i -= 1;
+    }
+    while i > 0 && is_word_char(chars[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_right(s: &str, char_pos: usize) -> usize {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = char_pos.min(chars.len());
+    while i < chars.len() && is_word_char(chars[i]) {
+        i += 1;
+    }
+    while i < chars.len() && !is_word_char(chars[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn selection_range(anchor: Option<usize>, caret: usize) -> Option<(usize, usize)> {
+    let anchor = anchor?;
+    let from = anchor.min(caret);
+    let to = anchor.max(caret);
+    (from != to).then_some((from, to))
+}
+
+fn word_bounds_at(s: &str, char_pos: usize) -> (usize, usize) {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let idx = char_pos.min(chars.len() - 1);
+    let word = is_word_char(chars[idx]);
+    let mut start = idx;
+    let mut end = idx + 1;
+    while start > 0 && is_word_char(chars[start - 1]) == word {
+        start -= 1;
+    }
+    while end < chars.len() && is_word_char(chars[end]) == word {
+        end += 1;
+    }
+    (start, end)
 }
 
 /// Replace `current[start..end]` with `insert` and return the caret after the insert.
@@ -1160,6 +1390,29 @@ mod tests {
         assert_eq!(edit.active().unwrap().state.get("parent_title"), original);
         assert!(edit.move_caret(isize::MIN));
         assert_eq!(edit.caret(), 0);
+        assert!(edit.extend_selection_to(5));
+        assert_eq!(edit.selection(), Some((0, 5)));
+        assert!(edit.type_char('Q'));
+        assert!(
+            edit.active()
+                .unwrap()
+                .state
+                .get("parent_title")
+                .starts_with('Q')
+        );
+        assert!(edit.selection().is_none());
+        assert!(edit.select_all());
+        assert!(edit.delete_word_backward());
+        assert_eq!(edit.active().unwrap().state.get("parent_title"), "");
+        assert!(edit.paste_text("Build with dd-framework"));
+        assert!(edit.move_caret(isize::MIN));
+        assert!(edit.move_word(true, false));
+        assert_eq!(edit.caret(), "Build ".chars().count());
+        assert!(edit.delete_word_backward());
+        assert_eq!(
+            edit.active().unwrap().state.get("parent_title"),
+            "with dd-framework"
+        );
         assert!(edit.type_char('Q'));
         assert!(
             edit.active()
