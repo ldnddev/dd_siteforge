@@ -298,6 +298,8 @@ pub struct Shell {
     preview_building: bool,
     preview_failed: bool,
     preview_rendered_edits: u64,
+    preview_refresh_at: Option<Instant>,
+    preview_width: crate::publish::PreviewWidth,
     preview_at: SystemTime,
     browser_urls: Vec<String>,
     open_companion: bool,
@@ -454,6 +456,8 @@ impl Shell {
             preview_building: false,
             preview_failed: false,
             preview_rendered_edits: 0,
+            preview_refresh_at: None,
+            preview_width: crate::publish::PreviewWidth::Desktop,
             preview_at: SystemTime::UNIX_EPOCH,
             browser_urls: Vec::new(),
             open_companion: false,
@@ -555,6 +559,9 @@ impl Shell {
         if self.poll_jobs() {
             changed = true;
         }
+        if self.enqueue_preview_refresh(now) {
+            changed = true;
+        }
         let notices = self.toasts.len();
         self.take_notice();
         self.note_theme_warning();
@@ -652,6 +659,49 @@ impl Shell {
             let _ = tx.send((kind, result));
         });
         self.save_rx = Some(rx);
+    }
+
+    /// Re-export a running preview after a valid edit has sat for a second.
+    fn enqueue_preview_refresh(&mut self, now: Instant) -> bool {
+        if self.preview_server.is_none() || self.export_rx.is_some() || self.preview_building {
+            return false;
+        }
+        let stale =
+            self.document.as_ref().map(|doc| doc.edits).unwrap_or(0) > self.preview_rendered_edits;
+        if !stale {
+            self.preview_refresh_at = None;
+            return false;
+        }
+        let since = *self.preview_refresh_at.get_or_insert(now);
+        if now.duration_since(since) < std::time::Duration::from_secs(1) {
+            return false;
+        }
+        self.preview_refresh_at = None;
+        let saved_block = self.quit_block.clone();
+        if !self.project_draft_for_write(false) {
+            self.quit_block = saved_block;
+            return false;
+        }
+        let Some(root) = self.site_root_of() else {
+            return false;
+        };
+        let valid = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| validate_site_with_root(&doc.site, Some(&root)).is_empty());
+        if !valid {
+            return false;
+        }
+        let Some(dir) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.site.export_dir.clone())
+            .filter(|dir| !dir.trim().is_empty())
+        else {
+            return false;
+        };
+        self.start_export(dir, true, true);
+        true
     }
 
     /// Wait until a background save or export has been applied. Tests use this
@@ -1091,6 +1141,9 @@ impl Shell {
         }
         if self.screen == Screen::Editor || self.screen == Screen::Welcome {
             lines.push(self.preview_status_text());
+        }
+        if self.preview_server.is_some() || self.preview_window_open {
+            lines.push(format!("preview-width:{}", self.preview_width.label()));
         }
         if self.screen == Screen::Editor {
             lines.push(self.build_status.clone());
@@ -2372,6 +2425,7 @@ impl Shell {
             .is_some_and(|doc| doc.site.pretty_urls);
         if let Some(server) = self.preview_server.as_ref() {
             server.set_root(output);
+            server.set_frame(self.preview_width.px());
             self.sync_follow();
             let url = server.url_for(&slug, pretty);
             self.browser_urls.push(url.clone());
@@ -2382,6 +2436,7 @@ impl Shell {
         }
         match StaticServer::start(output) {
             Ok(server) => {
+                server.set_frame(self.preview_width.px());
                 let url = server.url_for(&slug, pretty);
                 self.preview_server = Some(server);
                 self.sync_follow();
@@ -2449,6 +2504,13 @@ impl Shell {
         self.sync_follow();
     }
 
+    pub fn set_preview_width(&mut self, width: crate::publish::PreviewWidth) {
+        self.preview_width = width;
+        if let Some(server) = self.preview_server.as_ref() {
+            server.set_frame(width.px());
+        }
+    }
+
     pub fn preview_colors(&self) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla) {
         let theme = &self.theme.gui;
         (
@@ -2469,6 +2531,7 @@ impl Shell {
             status: self.preview_status_text(),
             follow: self.preview_follow,
             site_name: self.title_name(),
+            width: self.preview_width,
         }
     }
 
@@ -3343,6 +3406,34 @@ impl Shell {
             }
             None => self.theme_warning_shown = None,
             _ => {}
+        }
+    }
+
+    #[cfg(test)]
+    pub fn testing_attach_preview(&mut self, output: PathBuf) {
+        let server = StaticServer::start(output).expect("preview server");
+        server.set_frame(self.preview_width.px());
+        self.preview_server = Some(server);
+        self.preview_window_open = true;
+        self.preview_rendered_edits = self.document.as_ref().map(|doc| doc.edits).unwrap_or(0);
+        if let Some(doc) = self.document.as_mut()
+            && doc
+                .site
+                .export_dir
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            doc.site.export_dir = Some("web".to_string());
+            doc.mark_dirty_quiet();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn testing_mark_edit(&mut self) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.mark_dirty();
         }
     }
 

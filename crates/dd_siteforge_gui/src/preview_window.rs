@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 
+use crate::publish::PreviewWidth;
 use crate::shell::{Shell, chord};
 use crate::windows;
 
@@ -102,6 +103,14 @@ impl Render for PreviewPane {
             )
             .child(div().id("preview-state").child(chrome.status))
             .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(width_button(PreviewWidth::Desktop, chrome.width, cx))
+                    .child(width_button(PreviewWidth::Tablet, chrome.width, cx))
+                    .child(width_button(PreviewWidth::Mobile, chrome.width, cx)),
+            )
+            .child(
                 Button::new("follow-editor")
                     .label(follow)
                     .on_click(cx.listener(|pane, _: &gpui::ClickEvent, _, cx| {
@@ -124,6 +133,32 @@ impl Render for PreviewPane {
             )
             .child(div().child(windows::preview_hint()))
     }
+}
+
+fn width_button(
+    width: PreviewWidth,
+    current: PreviewWidth,
+    cx: &mut Context<PreviewPane>,
+) -> impl IntoElement {
+    let id = match width {
+        PreviewWidth::Desktop => "preview-desktop",
+        PreviewWidth::Tablet => "preview-tablet",
+        PreviewWidth::Mobile => "preview-mobile",
+    };
+    let label = if width == current {
+        format!("{} \u{00B7} {}", width.label(), width.px())
+    } else {
+        width.label().to_string()
+    };
+    Button::new(id)
+        .label(label)
+        .debug_selector(|| id.to_string())
+        .on_click(cx.listener(move |pane, _: &gpui::ClickEvent, _, cx| {
+            pane.shell.update(cx, |shell, cx| {
+                shell.set_preview_width(width);
+                cx.notify();
+            });
+        }))
 }
 
 pub fn open(shell: Entity<Shell>, cx: &mut App) -> bool {

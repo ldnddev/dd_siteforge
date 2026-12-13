@@ -10,9 +10,21 @@ use crate::model::page_file_name;
 
 const RELOAD_PATH: &str = "/__siteforge/reload";
 const FOLLOW_PATH: &str = "/__siteforge/follow";
+const FRAME_PATH: &str = "/__siteforge/frame";
 const RELOAD_SNIPPET: &str = r#"<script>
 (function(){
   var last=null;
+  var scrollKey="siteforge-scroll:"+location.pathname;
+  try {
+    var saved=sessionStorage.getItem(scrollKey);
+    if(saved){
+      var y=parseInt(saved,10)||0;
+      requestAnimationFrame(function(){ window.scrollTo(0, y); });
+    }
+  } catch(e){}
+  window.addEventListener("pagehide", function(){
+    try { sessionStorage.setItem(scrollKey, String(window.scrollY||0)); } catch(e){}
+  });
   function norm(p){
     p=(p||"").replace(/^\/+/,"").replace(/\/+$/,"");
     if(p.slice(-11)==="/index.html") p=p.slice(0,-11).replace(/\/+$/,"");
@@ -20,7 +32,17 @@ const RELOAD_SNIPPET: &str = r#"<script>
     else if(p.slice(-5)===".html") p=p.slice(0,-5);
     return p;
   }
+  function applyFrame(px){
+    var n=parseInt(px,10);
+    if(!n) return;
+    var body=document.body;
+    if(!body) return;
+    body.style.maxWidth=n+"px";
+    body.style.marginLeft="auto";
+    body.style.marginRight="auto";
+  }
   function tick(){
+    fetch("/__siteforge/frame",{cache:"no-store"}).then(function(r){return r.text();}).then(applyFrame).catch(function(){});
     fetch("/__siteforge/follow",{cache:"no-store"}).then(function(r){return r.text();}).then(function(path){
       if(!path) return;
       if(norm(location.pathname)!==norm(path)) location.assign("/"+path);
@@ -29,7 +51,10 @@ const RELOAD_SNIPPET: &str = r#"<script>
     }).then(function(r){return r&&r.text?r.text():"";}).then(function(t){
       if(!t) return;
       if(last===null) last=t;
-      else if(t!==last) location.reload();
+      else if(t!==last){
+        try { sessionStorage.setItem(scrollKey, String(window.scrollY||0)); } catch(e){}
+        location.reload();
+      }
     }).catch(function(){});
     setTimeout(tick,300);
   }
@@ -64,6 +89,7 @@ pub struct StaticServer {
     root: Arc<Mutex<PathBuf>>,
     generation: Arc<AtomicU64>,
     follow: Arc<Mutex<String>>,
+    frame: Arc<Mutex<u32>>,
 }
 
 impl StaticServer {
@@ -73,17 +99,26 @@ impl StaticServer {
         let root = Arc::new(Mutex::new(root));
         let generation = Arc::new(AtomicU64::new(0));
         let follow = Arc::new(Mutex::new(String::new()));
+        let frame = Arc::new(Mutex::new(1280u32));
         let serve_root = Arc::clone(&root);
         let serve_gen = Arc::clone(&generation);
         let serve_follow = Arc::clone(&follow);
+        let serve_frame = Arc::clone(&frame);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if let Ok(stream) = stream {
                     let serve_root = Arc::clone(&serve_root);
                     let serve_gen = Arc::clone(&serve_gen);
                     let serve_follow = Arc::clone(&serve_follow);
+                    let serve_frame = Arc::clone(&serve_frame);
                     thread::spawn(move || {
-                        let _ = handle_client(stream, &serve_root, &serve_gen, &serve_follow);
+                        let _ = handle_client(
+                            stream,
+                            &serve_root,
+                            &serve_gen,
+                            &serve_follow,
+                            &serve_frame,
+                        );
                     });
                 }
             }
@@ -93,6 +128,7 @@ impl StaticServer {
             root,
             generation,
             follow,
+            frame,
         })
     }
 
@@ -112,6 +148,13 @@ impl StaticServer {
     pub fn set_follow(&self, path: &str) {
         if let Ok(mut guard) = self.follow.lock() {
             *guard = path.trim_start_matches('/').to_string();
+        }
+    }
+
+    /// CSS pixel width the preview page should use. Desktop is 1280.
+    pub fn set_frame(&self, px: u32) {
+        if let Ok(mut guard) = self.frame.lock() {
+            *guard = px.max(1);
         }
     }
 
@@ -139,7 +182,8 @@ pub fn serve_dir_blocking(root: PathBuf, port: u16) -> std::io::Result<()> {
             let generation = Arc::clone(&generation);
             thread::spawn(move || {
                 let follow = Arc::new(Mutex::new(String::new()));
-                let _ = handle_client(stream, &root, &generation, &follow);
+                let frame = Arc::new(Mutex::new(1280u32));
+                let _ = handle_client(stream, &root, &generation, &follow, &frame);
             });
         }
     }
@@ -151,6 +195,7 @@ fn handle_client(
     root: &Arc<Mutex<PathBuf>>,
     generation: &Arc<AtomicU64>,
     follow: &Arc<Mutex<String>>,
+    frame: &Arc<Mutex<u32>>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buf = [0u8; 4096];
@@ -190,6 +235,19 @@ fn handle_client(
     }
     if path == FOLLOW_PATH {
         let body = follow.lock().map(|guard| guard.clone()).unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        if !head {
+            stream.write_all(body.as_bytes())?;
+        }
+        return Ok(());
+    }
+    if path == FRAME_PATH {
+        let px = frame.lock().map(|guard| *guard).unwrap_or(1280);
+        let body = px.to_string();
         let header = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -564,7 +622,32 @@ mod tests {
         assert!(super::follow_same("/", "index.html"));
         assert!(!super::follow_same("/blog/", "about/index.html"));
         assert!(RELOAD_SNIPPET.contains("setTimeout(tick,300)"));
+        assert_eq!(RELOAD_SNIPPET.matches("setTimeout(tick,300)").count(), 1);
         assert!(RELOAD_SNIPPET.contains("index.html"));
+        assert!(RELOAD_SNIPPET.contains("siteforge-scroll:"));
+        assert!(RELOAD_SNIPPET.contains("/__siteforge/frame"));
+    }
+
+    #[test]
+    fn frame_endpoint_reports_the_preview_width() {
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dd_serve_frame_{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<h1>hi</h1>").unwrap();
+        let server = StaticServer::start(dir.clone()).expect("bind");
+        let first = http_get(server.port, "/__siteforge/frame");
+        let body = first.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert_eq!(body, "1280");
+        server.set_frame(390);
+        let next = http_get(server.port, "/__siteforge/frame");
+        let body = next.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert_eq!(body, "390");
+        let html = http_get(server.port, "/");
+        assert!(html.contains("siteforge-scroll:"), "{html}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

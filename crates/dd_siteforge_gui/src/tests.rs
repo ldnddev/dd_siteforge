@@ -1128,6 +1128,41 @@ fn followup_export_progress_is_the_toast_stack_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn preview_refreshes_a_valid_edit_and_names_the_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("site.json");
+    let mut site = Site::starter();
+    site.export_dir = Some("web".to_string());
+    save_site(&path, &site).unwrap();
+    satisfy_local_images(&root, &site);
+    let web = root.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, _| {
+        shell.testing_attach_preview(web);
+        shell.testing_mark_edit();
+        let _ = shell.tick();
+        let armed = shell.visible_text();
+        assert!(
+            !armed.contains("Preview updated") && !armed.contains("Exporting "),
+            "{armed}"
+        );
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    shell.update(cx, |shell, _| {
+        assert!(shell.tick(), "the second tick starts the refresh");
+        shell.drain_background();
+        let text = shell.visible_text();
+        assert!(text.contains("Preview updated"), "{text}");
+        shell.set_preview_width(crate::publish::PreviewWidth::Tablet);
+        let text = shell.visible_text();
+        assert!(text.contains("preview-width:Tablet"), "{text}");
+    });
+}
+
+#[gpui::test]
 fn preview_companion_opens_after_the_shell_update(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut options = opts(dir.path(), None);

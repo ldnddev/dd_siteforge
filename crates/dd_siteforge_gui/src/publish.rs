@@ -185,12 +185,38 @@ pub fn seed_template_files(root: &Path) -> Result<Vec<String>, String> {
     Ok(template_notes(root, &report))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewWidth {
+    Desktop,
+    Tablet,
+    Mobile,
+}
+
+impl PreviewWidth {
+    pub fn px(self) -> u32 {
+        match self {
+            Self::Desktop => 1280,
+            Self::Tablet => 768,
+            Self::Mobile => 390,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Tablet => "Tablet",
+            Self::Mobile => "Mobile",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PreviewChrome {
     pub url: String,
     pub status: String,
     pub follow: bool,
     pub site_name: String,
+    pub width: PreviewWidth,
 }
 
 #[cfg(test)]
