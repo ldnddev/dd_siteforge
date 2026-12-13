@@ -204,6 +204,7 @@ impl Document {
         }
     }
 
+    #[cfg(test)]
     pub fn autosave(&mut self, now: Instant) -> bool {
         let Some(job) = self.take_autosave_job(now) else {
             return false;

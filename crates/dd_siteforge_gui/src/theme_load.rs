@@ -81,13 +81,6 @@ impl LiveTheme {
         *self = Self::load(paths, reduced);
         true
     }
-
-    pub fn mode_label(&self) -> &'static str {
-        match self.gui.mode {
-            ThemeMode::Dark => "dark",
-            ThemeMode::Light => "light",
-        }
-    }
 }
 
 fn read_theme_file() -> (Option<Palette>, String, Option<String>) {

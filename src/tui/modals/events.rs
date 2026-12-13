@@ -673,6 +673,7 @@ impl App {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 match kind {
+                    #[cfg(test)]
                     ConfirmKind::DeletePage => self.commit_delete_page(),
                     ConfirmKind::QuitUnsaved => self.should_quit = true,
                 }
@@ -688,6 +689,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::tui) fn commit_delete_page(&mut self) {
         if self.site.pages.len() <= 1 {
             self.push_toast(ToastLevel::Warning, "Cannot delete last page.");

@@ -6,6 +6,7 @@ pub fn rows() -> &'static [Shortcut] {
     dd_siteforge_core::commands::shortcut_sheet()
 }
 
+#[cfg(test)]
 pub fn lines() -> Vec<String> {
     let mut out = vec![
         "Shortcut sheet".to_string(),

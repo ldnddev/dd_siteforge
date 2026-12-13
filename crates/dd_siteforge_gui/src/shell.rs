@@ -5670,6 +5670,7 @@ impl Shell {
             .collect()
     }
 
+    #[cfg(test)]
     fn phase5_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(palette) = &self.palette {
@@ -12167,6 +12168,7 @@ fn busy_label(now_ms: u128) -> String {
     format!("{bar} d_d {bar}")
 }
 
+#[cfg(test)]
 fn hex_field_text(draft: &str, cursor: usize, editing: bool) -> String {
     if !editing {
         return format!("Hex: {draft}   Enter edit");

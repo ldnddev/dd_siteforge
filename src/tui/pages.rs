@@ -269,6 +269,7 @@ impl App {
     }
 
     /// Swap the selected page with the next/prev sibling in tree order.
+    #[cfg(test)]
     pub(super) fn move_selected_page_among_siblings(&mut self, down: bool) -> bool {
         if self.site.pages.len() < 2 {
             return false;
