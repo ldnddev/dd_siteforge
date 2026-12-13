@@ -61,6 +61,29 @@ pub fn run_export(site: &Site, root: &Path, rel: &str) -> Result<RanExport, Stri
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ExportDone {
+    pub pages_written: usize,
+    pub images_copied: usize,
+    pub obsolete_removed: usize,
+    pub wrote_404: bool,
+    pub broken_links: Vec<String>,
+    pub display: String,
+}
+
+impl ExportDone {
+    pub fn from_report(report: &ExportReport, display: &str) -> Self {
+        Self {
+            pages_written: report.pages_written,
+            images_copied: report.images_copied,
+            obsolete_removed: report.obsolete_removed,
+            wrote_404: report.wrote_404,
+            broken_links: report.broken_links.clone(),
+            display: display.to_string(),
+        }
+    }
+}
+
 pub fn export_toast(report: &ExportReport, display: &str) -> String {
     let extra = if report.wrote_404 {
         " (wrote 404.html)"

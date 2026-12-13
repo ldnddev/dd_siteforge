@@ -533,7 +533,58 @@ fn gui_export_from_the_shell_matches_core(cx: &mut TestAppContext) {
         let text = shell.visible_text();
         assert!(text.contains("Exported "), "{text}");
         assert!(text.contains("Reveal"), "{text}");
+        assert!(text.contains("Website exported"), "{text}");
         assert!(root.join("web").join("index.html").is_file());
+    });
+}
+
+#[gpui::test]
+fn export_completion_lists_counts_and_a_broken_link(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("site.json");
+    let mut site = Site::starter();
+    let PageNode::Hero(hero) = &mut site.pages[0].nodes[0] else {
+        panic!("hero");
+    };
+    hero.links[0].url = "gone.html".to_string();
+    satisfy_local_images(&root, &site);
+    save_site(&path, &site).unwrap();
+    let (handle, mut visual) = draw_window(cx, opts(dir.path(), Some(path)));
+    with_shell(handle, &mut visual, |shell| {
+        shell.handle_key("ctrl-e");
+        shell.handle_key("enter");
+        for _ in 0..100 {
+            shell.poll_jobs();
+            if shell.visible_text().contains("broken:gone.html") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let text = shell.visible_text();
+        assert!(text.contains("Website exported"), "{text}");
+        assert!(text.contains("pages written"), "{text}");
+        assert!(text.contains("images"), "{text}");
+        assert!(text.contains("obsolete removed"), "{text}");
+        assert!(text.contains("broken:gone.html"), "{text}");
+        assert!(text.contains("Open folder"), "{text}");
+        assert!(text.contains("Preview"), "{text}");
+        assert!(text.contains("Exported "), "{text}");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("export-done").is_some());
+    click_selector(&mut visual, "export-open-folder");
+    with_shell(handle, &mut visual, |shell| {
+        let revealed = shell.revealed().expect("folder");
+        assert!(revealed.ends_with("web"), "{revealed:?}");
+        assert!(shell.visible_text().contains("Website exported"));
+    });
+    click_selector(&mut visual, "export-preview");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(!text.contains("Website exported"), "{text}");
+        assert!(text.contains("Exporting "), "{text}");
     });
 }
 

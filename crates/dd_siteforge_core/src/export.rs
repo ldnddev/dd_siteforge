@@ -23,6 +23,8 @@ pub struct ExportReport {
     pub images_copied: usize,
     /// Previous manifest entries this run did not write and therefore deleted.
     pub obsolete_removed: usize,
+    /// Local `href` and `src` values in the written HTML that do not resolve to a file.
+    pub broken_links: Vec<String>,
 }
 
 const EXPORT_MANIFEST: &str = ".siteforge-export.json";
@@ -43,13 +45,19 @@ pub fn export_site(
     let written = recorded_outputs(site, wrote_404);
     let obsolete_removed = prune_stale_outputs(output_dir, &written)?;
     write_manifest(output_dir, &written)?;
-    let pages_written = written.iter().filter(|rel| rel.ends_with(".html")).count();
+    let html_files: Vec<String> = written
+        .iter()
+        .filter(|rel| rel.ends_with(".html"))
+        .cloned()
+        .collect();
+    let broken_links = broken_html_links(output_dir, &html_files);
     Ok(ExportReport {
         pages: site.pages.len(),
         wrote_404,
-        pages_written,
+        pages_written: html_files.len(),
         images_copied: count_source_images(site_root),
         obsolete_removed,
+        broken_links,
     })
 }
 
@@ -144,6 +152,115 @@ fn prune_stale_outputs(output_dir: &Path, written: &[String]) -> anyhow::Result<
         }
     }
     Ok(removed)
+}
+
+/// Local links in the exported HTML. External, mail, and in-page links are skipped.
+fn broken_html_links(output_dir: &Path, html_files: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for rel in html_files {
+        let Some(path) = join_inside(output_dir, rel) else {
+            continue;
+        };
+        let Ok(html) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for raw in html_attr_values(&html) {
+            let Some(target) = local_link_target(rel, &raw) else {
+                continue;
+            };
+            if !local_file_exists(output_dir, &target) {
+                found.push(target);
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn html_attr_values(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in ["href", "src"] {
+        collect_attr(html, name, &mut out);
+    }
+    out
+}
+
+fn collect_attr(html: &str, name: &str, out: &mut Vec<String>) {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        let mut rest = html;
+        while let Some(at) = rest.find(&needle) {
+            let boundary = at == 0
+                || rest
+                    .as_bytes()
+                    .get(at - 1)
+                    .is_some_and(|byte| byte.is_ascii_whitespace());
+            rest = &rest[at + needle.len()..];
+            if !boundary {
+                continue;
+            }
+            let Some(end) = rest.find(quote) else {
+                break;
+            };
+            out.push(rest[..end].to_string());
+            rest = &rest[end + quote.len_utf8()..];
+        }
+    }
+}
+
+/// Resolved path inside the export, or `None` when the value is not a local file link.
+fn local_link_target(page_rel: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.starts_with('#') || raw.starts_with("//") {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if ["http:", "https:", "mailto:", "tel:", "data:", "javascript:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or("").trim();
+    if path.is_empty() {
+        return Some("index.html".to_string());
+    }
+    let mut stack: Vec<String> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        page_rel
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .split_last()
+            .map(|(_, parents)| parents.iter().map(|part| (*part).to_string()).collect())
+            .unwrap_or_default()
+    };
+    let directory = path.ends_with('/');
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            if stack.pop().is_none() {
+                return Some("../".to_string());
+            }
+            continue;
+        }
+        if segment.contains('\0') {
+            return Some("../".to_string());
+        }
+        stack.push(segment.to_string());
+    }
+    if stack.is_empty() || directory {
+        stack.push("index.html".to_string());
+    }
+    Some(stack.join("/"))
+}
+
+fn local_file_exists(output_dir: &Path, rel: &str) -> bool {
+    join_inside(output_dir, rel).is_some_and(|path| path.is_file())
 }
 
 fn write_manifest(output_dir: &Path, written: &[String]) -> anyhow::Result<()> {
@@ -635,6 +752,38 @@ mod tests {
         );
         assert!(out.join("blog/index.html").is_file());
         let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn export_names_a_missing_local_link_and_skips_external_ones() {
+        let root = tmp_dir("dd_export_links_root");
+        let out = root.join("web");
+        fs::create_dir_all(root.join("source/images")).unwrap();
+        fs::write(root.join("source/images/hero.jpg"), b"img").unwrap();
+        fs::write(root.join("source/images/og-default.png"), b"img").unwrap();
+        let mut site = Site::starter();
+        let PageNode::Hero(hero) = &mut site.pages[0].nodes[0] else {
+            panic!("hero");
+        };
+        hero.links[0].url = "gone.html".to_string();
+        hero.links[1].url = "https://example.com/docs".to_string();
+        let report = export_site(&site, &out, Some(&root)).expect("export");
+        assert!(
+            report.broken_links.iter().any(|link| link == "gone.html"),
+            "{:?}",
+            report.broken_links
+        );
+        assert!(
+            report
+                .broken_links
+                .iter()
+                .all(|link| !link.contains("example.com") && link != "index.html"),
+            "{:?}",
+            report.broken_links
+        );
+        assert!(out.join("index.html").is_file());
+        assert!(!out.join("gone.html").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn crate_source() -> std::path::PathBuf {

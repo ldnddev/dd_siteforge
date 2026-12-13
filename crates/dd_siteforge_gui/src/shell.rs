@@ -300,6 +300,7 @@ pub struct Shell {
     export_again: Option<(String, bool)>,
     path_sheet: Option<PathSheet>,
     export_failure: Option<String>,
+    export_done: Option<publish::ExportDone>,
     export_reveal: Option<PathBuf>,
     preview_server: Option<StaticServer>,
     preview_window_open: bool,
@@ -463,6 +464,7 @@ impl Shell {
             export_again: None,
             path_sheet: None,
             export_failure: None,
+            export_done: None,
             export_reveal: None,
             preview_server: None,
             preview_window_open: false,
@@ -1195,6 +1197,27 @@ impl Shell {
             if self.export_reveal.is_some() {
                 lines.push("Reveal".to_string());
             }
+            if let Some(done) = &self.export_done {
+                lines.push("Website exported".to_string());
+                lines.push(format!("{} pages written", done.pages_written));
+                lines.push(format!("{} images", done.images_copied));
+                lines.push(format!("{} obsolete removed", done.obsolete_removed));
+                let count = done.broken_links.len();
+                lines.push(format!(
+                    "{count} broken link{}",
+                    if count == 1 { "" } else { "s" }
+                ));
+                if done.wrote_404 {
+                    lines.push("wrote 404.html".to_string());
+                }
+                lines.push(format!("Output {}", done.display));
+                for link in done.broken_links.iter().take(8) {
+                    lines.push(format!("broken:{link}"));
+                }
+                lines.push("Open folder".to_string());
+                lines.push("Preview".to_string());
+                lines.push("Close".to_string());
+            }
             if self.browser_fallback {
                 lines.push("Open in browser".to_string());
             }
@@ -1515,6 +1538,12 @@ impl Shell {
         }
         if self.export_failure.is_some() {
             self.key_export_failure(&key);
+            return;
+        }
+        if self.export_done.is_some() {
+            if key == "escape" {
+                self.export_done = None;
+            }
             return;
         }
         if self.issues_keys && self.key_issues(&key) {
@@ -2384,6 +2413,7 @@ impl Shell {
         } else {
             format!("./{normalized}/")
         };
+        self.export_done = None;
         self.upsert_export_run(pages, &display);
         if preview || refresh {
             self.preview_building = true;
@@ -2441,6 +2471,9 @@ impl Shell {
                 self.replace_export_run(publish::export_toast(&ran.report, &ran.display));
                 if !pending.preview {
                     self.export_reveal = Some(ran.output.clone());
+                    self.export_done =
+                        Some(publish::ExportDone::from_report(&ran.report, &ran.display));
+                    self.play("sheet-open");
                 }
                 if pending.preview {
                     self.preview_rendered_edits = pending.edits_at_start;
@@ -4304,6 +4337,7 @@ impl Shell {
         self.quit_dialog
             || self.restore_open
             || self.export_failure.is_some()
+            || self.export_done.is_some()
             || self.switcher
             || self.template_open
             || self.issues_keys
@@ -4851,6 +4885,7 @@ impl Shell {
             || self.switcher
             || self.path_sheet.is_some()
             || self.export_failure.is_some()
+            || self.export_done.is_some()
             || self.issues_keys
             || self.shrink.is_some()
             || self.rename.is_some()
@@ -6378,14 +6413,15 @@ impl Shell {
             return;
         };
         self.revealed = Some(path.clone());
-        if self.quit_runtime {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+        if !self.quit_runtime {
+            return;
         }
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
         cx.reveal_path(&path);
     }
 
@@ -7517,6 +7553,7 @@ impl Render for Shell {
             .as_ref()
             .map(|sheet| (sheet.preview, sheet.path.clone(), sheet.error.clone()));
         let export_failure = self.export_failure.clone();
+        let export_done = self.export_done.clone();
         let folder_value = self.new_site.folder.clone();
         let project_value = self.new_site.project.clone();
         let site_template = self.new_site.template.label().to_string();
@@ -7861,6 +7898,16 @@ impl Render for Shell {
                     panel,
                     border,
                     secondary,
+                ))
+            })
+            .when(export_done.is_some(), |row| {
+                row.child(export_done_view(
+                    cx,
+                    export_done.clone().unwrap(),
+                    panel,
+                    border,
+                    secondary,
+                    scrim,
                 ))
             })
             .when(new_site_open, |row| {
@@ -9868,6 +9915,109 @@ fn path_sheet_view(
                                     cx.notify();
                                 },
                             )),
+                        ),
+                ),
+        )
+}
+
+fn export_done_view(
+    cx: &mut Context<Shell>,
+    done: publish::ExportDone,
+    panel: gpui::Hsla,
+    border: gpui::Hsla,
+    secondary: gpui::Hsla,
+    scrim: gpui::Hsla,
+) -> gpui::Div {
+    let count = done.broken_links.len();
+    let broken = format!("{count} broken link{}", if count == 1 { "" } else { "s" });
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(scrim)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, _: &MouseDownEvent, window, cx| {
+                shell.export_done = None;
+                shell.refocus(window, cx);
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .id("export-done")
+                .debug_selector(|| "export-done".to_string())
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                })
+                .w(px(440.0))
+                .max_h(px(520.0))
+                .p(px(16.0))
+                .bg(panel)
+                .border_1()
+                .border_color(border)
+                .rounded(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().child("Website exported"))
+                .child(div().child(format!("{} pages written", done.pages_written)))
+                .child(div().child(format!("{} images", done.images_copied)))
+                .child(div().child(format!("{} obsolete removed", done.obsolete_removed)))
+                .child(div().child(broken))
+                .when(done.wrote_404, |col| {
+                    col.child(div().child("wrote 404.html"))
+                })
+                .child(
+                    div()
+                        .text_color(secondary)
+                        .child(format!("Output {}", done.display)),
+                )
+                .children(
+                    done.broken_links
+                        .iter()
+                        .take(8)
+                        .map(|link| div().text_color(secondary).child(format!("broken:{link}"))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            Button::new("export-open-folder")
+                                .label("Open folder")
+                                .debug_selector(|| "export-open-folder".to_string())
+                                .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                    shell.reveal_export(cx);
+                                    shell.refocus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("export-preview")
+                                .label("Preview")
+                                .debug_selector(|| "export-preview".to_string())
+                                .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                    shell.export_done = None;
+                                    shell.begin_preview();
+                                    shell.settle_companion(cx);
+                                    shell.refocus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("export-done-close")
+                                .label("Close")
+                                .debug_selector(|| "export-done-close".to_string())
+                                .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                    shell.export_done = None;
+                                    shell.refocus(window, cx);
+                                    cx.notify();
+                                })),
                         ),
                 ),
         )
