@@ -6,6 +6,7 @@
 //! frontend keeps its own screen, focus, and toasts and calls these
 //! functions instead of copying them.
 
+pub mod anchor;
 pub mod asset_build;
 pub mod commands;
 pub mod component_kind;

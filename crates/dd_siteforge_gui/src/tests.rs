@@ -1163,6 +1163,39 @@ fn preview_refreshes_a_valid_edit_and_names_the_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn preview_click_selects_the_outline_block(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("site.json");
+    let site = Site::starter();
+    save_site(&path, &site).unwrap();
+    let web = root.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, _| {
+        shell.testing_attach_preview(web);
+        shell.select_outline_label("dd-hero");
+        let focused = shell.visible_text();
+        assert!(focused.contains("preview-focus:hero.0"), "{focused}");
+        assert!(focused.contains("index › dd-hero"), "{focused}");
+        assert!(shell.testing_receive_pick("index.html", "section.1"));
+        assert!(shell.tick());
+        let picked = shell.visible_text();
+        assert!(picked.contains("index › section-1"), "{picked}");
+        assert!(picked.contains("preview-focus:section.1"), "{picked}");
+        assert!(shell.testing_receive_pick("index.html", "header.component.0.1.0"));
+        assert!(shell.tick());
+        let header = shell.visible_text();
+        assert!(header.contains("/ Header"), "{header}");
+        assert!(
+            header.contains("preview-focus:header.component.0.1.0"),
+            "{header}"
+        );
+    });
+}
+
+#[gpui::test]
 fn preview_companion_opens_after_the_shell_update(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut options = opts(dir.path(), None);

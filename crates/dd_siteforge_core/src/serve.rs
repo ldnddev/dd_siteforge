@@ -11,6 +11,8 @@ use crate::model::page_file_name;
 const RELOAD_PATH: &str = "/__siteforge/reload";
 const FOLLOW_PATH: &str = "/__siteforge/follow";
 const FRAME_PATH: &str = "/__siteforge/frame";
+const FOCUS_PATH: &str = "/__siteforge/focus";
+const PICK_PATH: &str = "/__siteforge/pick";
 const RELOAD_SNIPPET: &str = r#"<script>
 (function(){
   var last=null;
@@ -41,8 +43,40 @@ const RELOAD_SNIPPET: &str = r#"<script>
     body.style.marginLeft="auto";
     body.style.marginRight="auto";
   }
+  function safeId(id){
+    return /^[a-z0-9.]{1,80}$/.test(id||"") ? id : "";
+  }
+  var shown="";
+  function showFocus(id){
+    id=safeId((id||"").trim());
+    var prev=document.querySelector("[data-siteforge-focus]");
+    if(prev && prev.getAttribute("data-siteforge")!==id) prev.removeAttribute("data-siteforge-focus");
+    if(!id){ shown=""; return; }
+    var el=document.querySelector('[data-siteforge="'+id+'"]');
+    if(!el) return;
+    el.setAttribute("data-siteforge-focus","1");
+    if(shown!==id){
+      shown=id;
+      try { el.scrollIntoView({block:"center", inline:"nearest"}); } catch(e){}
+    }
+  }
+  if(!document.getElementById("siteforge-focus-style")){
+    var style=document.createElement("style");
+    style.id="siteforge-focus-style";
+    style.textContent="[data-siteforge-focus]{outline:2px solid rgba(61,139,253,.85);outline-offset:3px}";
+    (document.head||document.documentElement).appendChild(style);
+  }
+  document.addEventListener("click", function(ev){
+    var node=ev.target && ev.target.closest ? ev.target.closest("[data-siteforge]") : null;
+    if(!node) return;
+    var id=safeId(node.getAttribute("data-siteforge"));
+    if(!id) return;
+    var path=location.pathname||"/";
+    fetch("/__siteforge/pick",{method:"POST",cache:"no-store",headers:{"Content-Type":"text/plain"},body:path+"\n"+id}).catch(function(){});
+  }, true);
   function tick(){
     fetch("/__siteforge/frame",{cache:"no-store"}).then(function(r){return r.text();}).then(applyFrame).catch(function(){});
+    fetch("/__siteforge/focus",{cache:"no-store"}).then(function(r){return r.text();}).then(showFocus).catch(function(){});
     fetch("/__siteforge/follow",{cache:"no-store"}).then(function(r){return r.text();}).then(function(path){
       if(!path) return;
       if(norm(location.pathname)!==norm(path)) location.assign("/"+path);
@@ -90,6 +124,8 @@ pub struct StaticServer {
     generation: Arc<AtomicU64>,
     follow: Arc<Mutex<String>>,
     frame: Arc<Mutex<u32>>,
+    focus: Arc<Mutex<String>>,
+    picked: Arc<Mutex<String>>,
 }
 
 impl StaticServer {
@@ -100,10 +136,14 @@ impl StaticServer {
         let generation = Arc::new(AtomicU64::new(0));
         let follow = Arc::new(Mutex::new(String::new()));
         let frame = Arc::new(Mutex::new(1280u32));
+        let focus = Arc::new(Mutex::new(String::new()));
+        let picked = Arc::new(Mutex::new(String::new()));
         let serve_root = Arc::clone(&root);
         let serve_gen = Arc::clone(&generation);
         let serve_follow = Arc::clone(&follow);
         let serve_frame = Arc::clone(&frame);
+        let serve_focus = Arc::clone(&focus);
+        let serve_picked = Arc::clone(&picked);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if let Ok(stream) = stream {
@@ -111,6 +151,8 @@ impl StaticServer {
                     let serve_gen = Arc::clone(&serve_gen);
                     let serve_follow = Arc::clone(&serve_follow);
                     let serve_frame = Arc::clone(&serve_frame);
+                    let serve_focus = Arc::clone(&serve_focus);
+                    let serve_picked = Arc::clone(&serve_picked);
                     thread::spawn(move || {
                         let _ = handle_client(
                             stream,
@@ -118,6 +160,8 @@ impl StaticServer {
                             &serve_gen,
                             &serve_follow,
                             &serve_frame,
+                            &serve_focus,
+                            &serve_picked,
                         );
                     });
                 }
@@ -129,6 +173,8 @@ impl StaticServer {
             generation,
             follow,
             frame,
+            focus,
+            picked,
         })
     }
 
@@ -158,6 +204,38 @@ impl StaticServer {
         }
     }
 
+    /// Element id the open page should scroll to and highlight. Empty clears it.
+    pub fn set_focus(&self, id: &str) {
+        let id = id.trim();
+        if !id.is_empty() && crate::anchor::parse(id).is_none() {
+            return;
+        }
+        if let Ok(mut guard) = self.focus.lock() {
+            *guard = id.to_string();
+        }
+    }
+
+    /// Record a click from the preview page. `path` is the browser pathname.
+    pub fn note_pick(&self, path: &str, id: &str) -> bool {
+        let Some(body) = encode_pick(path, id) else {
+            return false;
+        };
+        if let Ok(mut guard) = self.picked.lock() {
+            *guard = body;
+        }
+        true
+    }
+
+    /// The latest click, if the browser reported one since the last take.
+    pub fn take_pick(&self) -> Option<(String, String)> {
+        let mut guard = self.picked.lock().ok()?;
+        if guard.is_empty() {
+            return None;
+        }
+        let body = std::mem::take(&mut *guard);
+        decode_pick(&body)
+    }
+
     pub fn url_for(&self, slug: &str, pretty: bool) -> String {
         format!(
             "http://127.0.0.1:{}/{}",
@@ -183,7 +261,9 @@ pub fn serve_dir_blocking(root: PathBuf, port: u16) -> std::io::Result<()> {
             thread::spawn(move || {
                 let follow = Arc::new(Mutex::new(String::new()));
                 let frame = Arc::new(Mutex::new(1280u32));
-                let _ = handle_client(stream, &root, &generation, &follow, &frame);
+                let focus = Arc::new(Mutex::new(String::new()));
+                let picked = Arc::new(Mutex::new(String::new()));
+                let _ = handle_client(stream, &root, &generation, &follow, &frame, &focus, &picked);
             });
         }
     }
@@ -196,6 +276,8 @@ fn handle_client(
     generation: &Arc<AtomicU64>,
     follow: &Arc<Mutex<String>>,
     frame: &Arc<Mutex<u32>>,
+    focus: &Arc<Mutex<String>>,
+    picked: &Arc<Mutex<String>>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buf = [0u8; 4096];
@@ -243,6 +325,30 @@ fn handle_client(
         if !head {
             stream.write_all(body.as_bytes())?;
         }
+        return Ok(());
+    }
+    if path == FOCUS_PATH {
+        let body = focus.lock().map(|guard| guard.clone()).unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        if !head {
+            stream.write_all(body.as_bytes())?;
+        }
+        return Ok(());
+    }
+    if request_targets(path_of(&req).as_deref(), PICK_PATH) && request_is_post(&req) {
+        let raw = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+        if let Some(body) = accept_pick(raw) {
+            if let Ok(mut guard) = picked.lock() {
+                *guard = body;
+            }
+        }
+        let header =
+            "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        stream.write_all(header.as_bytes())?;
         return Ok(());
     }
     if path == FRAME_PATH {
@@ -335,6 +441,55 @@ fn inject_reload_script(body: &mut Vec<u8>) {
     } else {
         body.extend_from_slice(RELOAD_SNIPPET.as_bytes());
     }
+}
+
+fn encode_pick(path: &str, id: &str) -> Option<String> {
+    let path = path.trim().trim_start_matches('/');
+    let id = id.trim();
+    if crate::anchor::parse(id).is_none() || !pick_path_ok(path) {
+        return None;
+    }
+    Some(format!("{path}\n{id}"))
+}
+
+fn decode_pick(body: &str) -> Option<(String, String)> {
+    let (path, id) = body.split_once('\n')?;
+    if crate::anchor::parse(id.trim()).is_none() || !pick_path_ok(path.trim()) {
+        return None;
+    }
+    Some((path.trim().to_string(), id.trim().to_string()))
+}
+
+fn accept_pick(raw: &str) -> Option<String> {
+    let (path, id) = raw.split_once('\n').unwrap_or(("", raw));
+    encode_pick(path, id)
+}
+
+fn pick_path_ok(path: &str) -> bool {
+    if path.contains("..") || path.contains('\\') || path.contains('\n') {
+        return false;
+    }
+    path.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+}
+
+fn path_of(req: &str) -> Option<String> {
+    let line = req.lines().next()?;
+    let mut parts = line.split_whitespace();
+    let _method = parts.next()?;
+    let target = parts.next()?;
+    Some(target.split('?').next().unwrap_or(target).to_string())
+}
+
+fn request_targets(path: Option<&str>, expected: &str) -> bool {
+    path == Some(expected)
+}
+
+fn request_is_post(req: &str) -> bool {
+    req.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        == Some("POST")
 }
 
 fn parse_path(req: &str) -> Option<&str> {
@@ -626,6 +781,52 @@ mod tests {
         assert!(RELOAD_SNIPPET.contains("index.html"));
         assert!(RELOAD_SNIPPET.contains("siteforge-scroll:"));
         assert!(RELOAD_SNIPPET.contains("/__siteforge/frame"));
+        assert!(RELOAD_SNIPPET.contains("/__siteforge/focus"));
+        assert!(RELOAD_SNIPPET.contains("/__siteforge/pick"));
+        assert!(RELOAD_SNIPPET.contains("scrollIntoView"));
+        assert!(RELOAD_SNIPPET.contains("data-siteforge"));
+    }
+
+    #[test]
+    fn focus_and_pick_round_trip_through_the_preview_server() {
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dd_serve_focus_{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<h1>hi</h1>").unwrap();
+        let server = StaticServer::start(dir.clone()).expect("bind");
+        server.set_focus("section.1");
+        let focus = http_get(server.port, "/__siteforge/focus");
+        let body = focus.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert_eq!(body, "section.1");
+        server.set_focus("nope");
+        let kept = http_get(server.port, "/__siteforge/focus");
+        assert_eq!(kept.split("\r\n\r\n").nth(1).unwrap_or(""), "section.1");
+        let body = b"/index.html\nhero.0";
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        let request = format!(
+            "POST /__siteforge/pick HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut buf = String::new();
+        stream.read_to_string(&mut buf).unwrap();
+        assert!(buf.starts_with("HTTP/1.1 204"), "{buf}");
+        assert_eq!(
+            server.take_pick(),
+            Some(("index.html".to_string(), "hero.0".to_string()))
+        );
+        assert!(server.note_pick("blog/index.html", "component.1.0.2"));
+        assert!(!server.note_pick("../secret", "hero.0"));
+        assert_eq!(
+            server.take_pick(),
+            Some(("blog/index.html".to_string(), "component.1.0.2".to_string()))
+        );
+        assert!(server.take_pick().is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

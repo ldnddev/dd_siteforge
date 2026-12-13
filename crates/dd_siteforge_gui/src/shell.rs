@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use dd_siteforge_core::anchor::{self, PreviewAnchor};
 use dd_siteforge_core::component_kind::{ComponentKind, InsertRegion};
 use dd_siteforge_core::controls::MarkdownInsert;
 use dd_siteforge_core::cursor::Cursor;
@@ -13,7 +14,7 @@ use dd_siteforge_core::gui_edit::{Commit, GuiEdit};
 use dd_siteforge_core::health::page_health;
 use dd_siteforge_core::issue::{Issue, IssueNode};
 use dd_siteforge_core::model::{Page, PageTemplate, Site, page_file_name, page_parent_index};
-use dd_siteforge_core::serve::StaticServer;
+use dd_siteforge_core::serve::{self, StaticServer};
 use dd_siteforge_core::session;
 use dd_siteforge_core::storage::{self, checkpoint_path};
 use dd_siteforge_core::validate::validate_site_with_root;
@@ -562,6 +563,10 @@ impl Shell {
         if self.enqueue_preview_refresh(now) {
             changed = true;
         }
+        if self.take_preview_pick() {
+            changed = true;
+        }
+        self.sync_preview_focus();
         let notices = self.toasts.len();
         self.take_notice();
         self.note_theme_warning();
@@ -1144,6 +1149,7 @@ impl Shell {
         }
         if self.preview_server.is_some() || self.preview_window_open {
             lines.push(format!("preview-width:{}", self.preview_width.label()));
+            lines.push(format!("preview-focus:{}", self.preview_anchor_id()));
         }
         if self.screen == Screen::Editor {
             lines.push(self.build_status.clone());
@@ -2490,6 +2496,310 @@ impl Shell {
         } else {
             server.set_follow("");
         }
+        self.sync_preview_focus();
+    }
+
+    fn sync_preview_focus(&self) {
+        let Some(server) = self.preview_server.as_ref() else {
+            return;
+        };
+        server.set_focus(&self.preview_anchor_id());
+    }
+
+    fn preview_anchor_id(&self) -> String {
+        let Some(anchor) = self.preview_anchor() else {
+            return String::new();
+        };
+        match anchor {
+            PreviewAnchor::Hero(node) => anchor::hero(node),
+            PreviewAnchor::Section(node) => anchor::section(anchor::AnchorPlace::Page, node),
+            PreviewAnchor::Column(node, column) => {
+                anchor::column(anchor::AnchorPlace::Page, node, column)
+            }
+            PreviewAnchor::Component(node, column, component) => {
+                anchor::component(anchor::AnchorPlace::Page, node, column, component)
+            }
+            PreviewAnchor::Item(node, column, component, item) => {
+                anchor::item(anchor::AnchorPlace::Page, node, column, component, item)
+            }
+            PreviewAnchor::HeaderRoot => anchor::root(anchor::AnchorPlace::Header).to_string(),
+            PreviewAnchor::HeaderAlert => anchor::header_alert().to_string(),
+            PreviewAnchor::HeaderSection(index) => {
+                anchor::section(anchor::AnchorPlace::Header, index)
+            }
+            PreviewAnchor::HeaderColumn(section, column) => {
+                anchor::column(anchor::AnchorPlace::Header, section, column)
+            }
+            PreviewAnchor::HeaderComponent(section, column, component) => {
+                anchor::component(anchor::AnchorPlace::Header, section, column, component)
+            }
+            PreviewAnchor::HeaderItem(section, column, component, item) => anchor::item(
+                anchor::AnchorPlace::Header,
+                section,
+                column,
+                component,
+                item,
+            ),
+            PreviewAnchor::FooterRoot => anchor::root(anchor::AnchorPlace::Footer).to_string(),
+            PreviewAnchor::FooterSection(index) => {
+                anchor::section(anchor::AnchorPlace::Footer, index)
+            }
+            PreviewAnchor::FooterColumn(section, column) => {
+                anchor::column(anchor::AnchorPlace::Footer, section, column)
+            }
+            PreviewAnchor::FooterComponent(section, column, component) => {
+                anchor::component(anchor::AnchorPlace::Footer, section, column, component)
+            }
+            PreviewAnchor::FooterItem(section, column, component, item) => anchor::item(
+                anchor::AnchorPlace::Footer,
+                section,
+                column,
+                component,
+                item,
+            ),
+        }
+    }
+
+    fn preview_anchor(&self) -> Option<PreviewAnchor> {
+        match &self.target {
+            Target::Hero(node) => Some(PreviewAnchor::Hero(*node)),
+            Target::Section(node) => Some(PreviewAnchor::Section(*node)),
+            Target::Column { node, column } => Some(PreviewAnchor::Column(*node, *column)),
+            Target::Component {
+                node,
+                column,
+                component,
+            } => Some(PreviewAnchor::Component(*node, *column, *component)),
+            Target::CardItem {
+                node,
+                column,
+                component,
+                item,
+            } => Some(PreviewAnchor::Item(*node, *column, *component, *item)),
+            Target::HeaderAlert => Some(PreviewAnchor::HeaderAlert),
+            Target::RegionRoot => match self.region {
+                SideTarget::Header => Some(PreviewAnchor::HeaderRoot),
+                SideTarget::Footer => Some(PreviewAnchor::FooterRoot),
+                _ => None,
+            },
+            Target::RegionSection(index) => match self.region {
+                SideTarget::Header => Some(PreviewAnchor::HeaderSection(*index)),
+                SideTarget::Footer => Some(PreviewAnchor::FooterSection(*index)),
+                _ => None,
+            },
+            Target::RegionColumn { section, column } => match self.region {
+                SideTarget::Header => Some(PreviewAnchor::HeaderColumn(*section, *column)),
+                SideTarget::Footer => Some(PreviewAnchor::FooterColumn(*section, *column)),
+                _ => None,
+            },
+            Target::RegionComponent {
+                section,
+                column,
+                component,
+            } => match self.region {
+                SideTarget::Header => Some(PreviewAnchor::HeaderComponent(
+                    *section, *column, *component,
+                )),
+                SideTarget::Footer => Some(PreviewAnchor::FooterComponent(
+                    *section, *column, *component,
+                )),
+                _ => None,
+            },
+            Target::PageHead | Target::SiteSettings => None,
+        }
+    }
+
+    /// A click in the browser selects that block in the outline.
+    fn take_preview_pick(&mut self) -> bool {
+        let Some(server) = self.preview_server.as_ref() else {
+            return false;
+        };
+        let Some((path, id)) = server.take_pick() else {
+            return false;
+        };
+        let Some(anchor) = anchor::parse(&id) else {
+            return false;
+        };
+        let Some((region, target)) = self.selection_for_anchor(anchor) else {
+            return false;
+        };
+        if !path.is_empty()
+            && let Some(index) = self.page_index_for_preview_path(&path)
+        {
+            self.page_index = index;
+        }
+        let region = match region {
+            SideTarget::Page(_) => SideTarget::Page(self.page_index),
+            other => other,
+        };
+        if self.region == region && self.target == target {
+            return false;
+        }
+        self.enum_open = None;
+        self.leave_draft();
+        self.zone = Zone::Outline;
+        self.region = region;
+        self.target = target;
+        self.sync_selection_indices();
+        self.remember_selection();
+        self.sync_follow();
+        true
+    }
+
+    fn page_index_for_preview_path(&self, path: &str) -> Option<usize> {
+        let doc = self.document.as_ref()?;
+        let pretty = doc.site.pretty_urls;
+        doc.site
+            .pages
+            .iter()
+            .position(|page| serve::follow_same(&page_file_name(&page.slug, pretty), path))
+    }
+
+    fn selection_for_anchor(&self, anchor: PreviewAnchor) -> Option<(SideTarget, Target)> {
+        let doc = self.document.as_ref()?;
+        let site = &doc.site;
+        let page = self.page_index;
+        match anchor {
+            PreviewAnchor::Hero(node) => matches!(
+                site.pages.get(page)?.nodes.get(node),
+                Some(dd_siteforge_core::model::PageNode::Hero(_))
+            )
+            .then_some((SideTarget::Page(page), Target::Hero(node))),
+            PreviewAnchor::Section(node) => matches!(
+                site.pages.get(page)?.nodes.get(node),
+                Some(dd_siteforge_core::model::PageNode::Section(_))
+            )
+            .then_some((SideTarget::Page(page), Target::Section(node))),
+            PreviewAnchor::Column(node, column) => site
+                .pages
+                .get(page)?
+                .nodes
+                .get(node)
+                .and_then(|node| match node {
+                    dd_siteforge_core::model::PageNode::Section(section) => {
+                        section.columns.get(column)
+                    }
+                    _ => None,
+                })
+                .map(|_| (SideTarget::Page(page), Target::Column { node, column })),
+            PreviewAnchor::Component(node, column, component) => site
+                .pages
+                .get(page)?
+                .nodes
+                .get(node)
+                .and_then(|node| match node {
+                    dd_siteforge_core::model::PageNode::Section(section) => {
+                        section.columns.get(column)?.components.get(component)
+                    }
+                    _ => None,
+                })
+                .map(|_| {
+                    (
+                        SideTarget::Page(page),
+                        Target::Component {
+                            node,
+                            column,
+                            component,
+                        },
+                    )
+                }),
+            PreviewAnchor::Item(node, column, component, item) => site
+                .pages
+                .get(page)?
+                .nodes
+                .get(node)
+                .and_then(|node| match node {
+                    dd_siteforge_core::model::PageNode::Section(section) => {
+                        let component = section.columns.get(column)?.components.get(component)?;
+                        match component {
+                            dd_siteforge_core::model::SectionComponent::Card(card) => {
+                                card.items.get(item)
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .map(|_| {
+                    (
+                        SideTarget::Page(page),
+                        Target::CardItem {
+                            node,
+                            column,
+                            component,
+                            item,
+                        },
+                    )
+                }),
+            PreviewAnchor::HeaderRoot => Some((SideTarget::Header, Target::RegionRoot)),
+            PreviewAnchor::HeaderAlert if site.header.alert.is_some() => {
+                Some((SideTarget::Header, Target::HeaderAlert))
+            }
+            PreviewAnchor::HeaderAlert => None,
+            PreviewAnchor::HeaderSection(index) => site
+                .header
+                .sections
+                .get(index)
+                .map(|_| (SideTarget::Header, Target::RegionSection(index))),
+            PreviewAnchor::HeaderColumn(section, column) => site
+                .header
+                .sections
+                .get(section)?
+                .columns
+                .get(column)
+                .map(|_| (SideTarget::Header, Target::RegionColumn { section, column })),
+            PreviewAnchor::HeaderComponent(section, column, component)
+            | PreviewAnchor::HeaderItem(section, column, component, _) => site
+                .header
+                .sections
+                .get(section)?
+                .columns
+                .get(column)?
+                .components
+                .get(component)
+                .map(|_| {
+                    (
+                        SideTarget::Header,
+                        Target::RegionComponent {
+                            section,
+                            column,
+                            component,
+                        },
+                    )
+                }),
+            PreviewAnchor::FooterRoot => Some((SideTarget::Footer, Target::RegionRoot)),
+            PreviewAnchor::FooterSection(index) => site
+                .footer
+                .sections
+                .get(index)
+                .map(|_| (SideTarget::Footer, Target::RegionSection(index))),
+            PreviewAnchor::FooterColumn(section, column) => site
+                .footer
+                .sections
+                .get(section)?
+                .columns
+                .get(column)
+                .map(|_| (SideTarget::Footer, Target::RegionColumn { section, column })),
+            PreviewAnchor::FooterComponent(section, column, component)
+            | PreviewAnchor::FooterItem(section, column, component, _) => site
+                .footer
+                .sections
+                .get(section)?
+                .columns
+                .get(column)?
+                .components
+                .get(component)
+                .map(|_| {
+                    (
+                        SideTarget::Footer,
+                        Target::RegionComponent {
+                            section,
+                            column,
+                            component,
+                        },
+                    )
+                }),
+        }
     }
 
     pub fn open_current_preview(&mut self) {
@@ -3435,6 +3745,13 @@ impl Shell {
         if let Some(doc) = self.document.as_mut() {
             doc.mark_dirty();
         }
+    }
+
+    #[cfg(test)]
+    pub fn testing_receive_pick(&mut self, path: &str, id: &str) -> bool {
+        self.preview_server
+            .as_ref()
+            .is_some_and(|server| server.note_pick(path, id))
     }
 
     #[cfg(test)]

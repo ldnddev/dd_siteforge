@@ -4,13 +4,14 @@ use std::path::Path;
 use anyhow::Context;
 use serde_json::{Value, json};
 
+use crate::anchor::{self, AnchorPlace};
 use crate::model::{
     ButtonStyle, DATA_TABLE_MAX_COLUMNS, DataTableAlign, DataTableBadge, DataTableCellType,
     DdAccordion, DdAlert, DdAlternating, DdBanner, DdBlockquote, DdCard, DdCta, DdDataTable,
     DdFilmstrip, DdFooter, DdHead, DdHeader, DdHeadline, DdHero, DdLink, DdMilestones, DdModal,
-    DdOembed,
-    DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline, Media, OembedProvider,
-    Page, PageNode, SectionComponent, Site, html_id_from_text, parse_oembed_url, uniquify_id,
+    DdOembed, DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline, Media,
+    OembedProvider, Page, PageNode, SectionComponent, Site, html_id_from_text, parse_oembed_url,
+    uniquify_id,
 };
 use crate::templates::Renderer;
 
@@ -53,12 +54,19 @@ pub fn render_page_html_with_chrome(
 ) -> anyhow::Result<String> {
     let mut used_ids = reserved_html_ids(site, page);
     let mut content = String::new();
-    for node in &page.nodes {
+    for (node_idx, node) in page.nodes.iter().enumerate() {
         match node {
-            PageNode::Hero(hero) => content.push_str(&render_hero(r, hero)?),
-            PageNode::Section(section) => {
-                content.push_str(&render_section(r, section, &mut used_ids)?)
-            }
+            PageNode::Hero(hero) => content.push_str(&anchor::stamp(
+                &render_hero(r, hero)?,
+                &anchor::hero(node_idx),
+            )),
+            PageNode::Section(section) => content.push_str(&render_section(
+                r,
+                section,
+                &mut used_ids,
+                AnchorPlace::Page,
+                node_idx,
+            )?),
         }
         content.push('\n');
     }
@@ -184,7 +192,7 @@ pub(crate) fn render_header(r: &Renderer, header: &DdHeader) -> anyhow::Result<S
         .map(|v| format!(" {}", v))
         .unwrap_or_default();
     let alert_html = if let Some(alert) = &header.alert {
-        render_alert(r, alert)?
+        anchor::stamp(&render_alert(r, alert)?, anchor::header_alert())
     } else {
         String::new()
     };
@@ -193,8 +201,14 @@ pub(crate) fn render_header(r: &Renderer, header: &DdHeader) -> anyhow::Result<S
         reserve_section_ids(section, &mut used_ids);
     }
     let mut sections_html = String::new();
-    for section in &header.sections {
-        sections_html.push_str(&render_section(r, section, &mut used_ids)?);
+    for (index, section) in header.sections.iter().enumerate() {
+        sections_html.push_str(&render_section(
+            r,
+            section,
+            &mut used_ids,
+            AnchorPlace::Header,
+            index,
+        )?);
         sections_html.push('\n');
     }
     let cta_url = header
@@ -213,17 +227,20 @@ pub(crate) fn render_header(r: &Renderer, header: &DdHeader) -> anyhow::Result<S
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    r.render(
-        "dd-header",
-        &json!({
-            "custom": custom,
-            "banner": banner,
-            "alert_html": alert_html,
-            "sections_html": sections_html,
-            "cta_url": cta_url,
-            "cta_label": cta_label,
-        }),
-    )
+    Ok(anchor::stamp(
+        &r.render(
+            "dd-header",
+            &json!({
+                "custom": custom,
+                "banner": banner,
+                "alert_html": alert_html,
+                "sections_html": sections_html,
+                "cta_url": cta_url,
+                "cta_label": cta_label,
+            }),
+        )?,
+        anchor::root(AnchorPlace::Header),
+    ))
 }
 
 pub(crate) fn render_footer(
@@ -243,8 +260,14 @@ pub(crate) fn render_footer(
         reserve_section_ids(section, &mut used_ids);
     }
     let mut sections_html = String::new();
-    for section in &footer.sections {
-        sections_html.push_str(&render_section(r, section, &mut used_ids)?);
+    for (index, section) in footer.sections.iter().enumerate() {
+        sections_html.push_str(&render_section(
+            r,
+            section,
+            &mut used_ids,
+            AnchorPlace::Footer,
+            index,
+        )?);
         sections_html.push('\n');
     }
     let blurb = footer
@@ -267,15 +290,18 @@ pub(crate) fn render_footer(
                 format!("© {} {}", copyright_year(), name)
             }
         });
-    r.render(
-        "dd-footer",
-        &json!({
-            "custom": custom,
-            "blurb": blurb,
-            "sections_html": sections_html,
-            "copyright": copyright,
-        }),
-    )
+    Ok(anchor::stamp(
+        &r.render(
+            "dd-footer",
+            &json!({
+                "custom": custom,
+                "blurb": blurb,
+                "sections_html": sections_html,
+                "copyright": copyright,
+            }),
+        )?,
+        anchor::root(AnchorPlace::Footer),
+    ))
 }
 
 fn copyright_year() -> i32 {
@@ -322,6 +348,8 @@ fn render_section(
     r: &Renderer,
     section: &DdSection,
     used_ids: &mut std::collections::HashSet<String>,
+    place: AnchorPlace,
+    section_index: usize,
 ) -> anyhow::Result<String> {
     let mut columns_html = String::new();
     let item_box_class = section
@@ -330,12 +358,18 @@ fn render_section(
         .and_then(|v| serde_json::to_value(v).ok())
         .map(|v| stringify_json(&v))
         .unwrap_or_else(|| "l-box".to_string());
-    for column in &section.columns {
+    for (column_index, column) in section.columns.iter().enumerate() {
         let mut inner = String::new();
-        for component in &column.components {
+        for (component_index, component) in column.components.iter().enumerate() {
             let html = match component {
                 SectionComponent::Alternating(v) => render_alternating(r, v)?,
-                SectionComponent::Card(v) => render_card(r, v)?,
+                SectionComponent::Card(v) => anchor::stamp_each(
+                    &render_card(r, v)?,
+                    "dd-card__item l-box",
+                    (0..v.items.len()).map(|item| {
+                        anchor::item(place, section_index, column_index, component_index, item)
+                    }),
+                ),
                 SectionComponent::Cta(v) => render_cta(r, v)?,
                 SectionComponent::Filmstrip(v) => render_filmstrip(r, v)?,
                 SectionComponent::Milestones(v) => render_milestones(r, v)?,
@@ -358,18 +392,24 @@ fn render_section(
                 SectionComponent::Headline(v) => render_headline(r, v, used_ids)?,
                 SectionComponent::Oembed(v) => render_oembed(r, v)?,
             };
-            inner.push_str(&html);
+            inner.push_str(&anchor::stamp(
+                &html,
+                &anchor::component(place, section_index, column_index, component_index),
+            ));
             inner.push('\n');
         }
-        columns_html.push_str(&r.render(
-            "dd-section-column",
-            &json!({
-                "id": column.id,
-                "width_class": column.width_class,
-                "item_box_class": item_box_class,
-                "inner": inner,
-            }),
-        )?);
+        columns_html.push_str(&anchor::stamp(
+            &r.render(
+                "dd-section-column",
+                &json!({
+                    "id": column.id,
+                    "width_class": column.width_class,
+                    "item_box_class": item_box_class,
+                    "inner": inner,
+                }),
+            )?,
+            &anchor::column(place, section_index, column_index),
+        ));
         columns_html.push('\n');
     }
 
@@ -396,29 +436,32 @@ fn render_section(
         .padding
         .and_then(|v| serde_json::to_value(v).ok())
         .map(|v| stringify_json(&v));
-    r.render(
-        "dd-section",
-        &json!({
-            "id": section.id,
-            "section_class": section
-                .section_class
-                .as_ref()
-                .and_then(|v| serde_json::to_value(v).ok())
-                .map(|v| stringify_json(&v))
-                .unwrap_or_else(|| "-full-contained".to_string()),
-            "bg": bg,
-            "padding": padding,
-            "custom_css": section
-                .custom_css
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-            "aria_label": aria_label,
-            "sal_attr": sal_html_attrs(section.sal, section.sal_duration, section.sal_delay),
-            "section_title": section.section_title,
-            "content": columns_html
-        }),
-    )
+    Ok(anchor::stamp(
+        &r.render(
+            "dd-section",
+            &json!({
+                "id": section.id,
+                "section_class": section
+                    .section_class
+                    .as_ref()
+                    .and_then(|v| serde_json::to_value(v).ok())
+                    .map(|v| stringify_json(&v))
+                    .unwrap_or_else(|| "-full-contained".to_string()),
+                "bg": bg,
+                "padding": padding,
+                "custom_css": section
+                    .custom_css
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                "aria_label": aria_label,
+                "sal_attr": sal_html_attrs(section.sal, section.sal_duration, section.sal_delay),
+                "section_title": section.section_title,
+                "content": columns_html
+            }),
+        )?,
+        &anchor::section(place, section_index),
+    ))
 }
 
 fn render_alternating(r: &Renderer, alternating: &DdAlternating) -> anyhow::Result<String> {
@@ -1806,6 +1849,41 @@ mod tests {
     use crate::model::Site;
 
     #[test]
+    fn preview_anchors_mark_the_blocks_the_outline_can_select() {
+        use crate::templates::Renderer;
+        let site = Site::starter();
+        let renderer = Renderer::bundled_only().expect("templates");
+        let header = super::render_header(&renderer, &site.header).expect("header");
+        let footer = super::render_footer(&renderer, &site.footer, &site.name).expect("footer");
+        let html = super::render_page_html_with_chrome(
+            &renderer,
+            &site.pages[0],
+            &header,
+            &footer,
+            &site,
+            None,
+        )
+        .expect("page");
+        assert!(html.contains("data-siteforge=\"hero.0\""), "{html}");
+        assert!(html.contains("data-siteforge=\"section.1\""), "{html}");
+        assert!(html.contains("data-siteforge=\"column.1.0\""), "{html}");
+        assert!(html.contains("data-siteforge=\"header.root\""), "{html}");
+        assert!(
+            html.contains("data-siteforge=\"header.section.0\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-siteforge=\"header.component.0.1.0\""),
+            "{html}"
+        );
+        assert!(html.contains("data-siteforge=\"footer.root\""), "{html}");
+        assert!(
+            html.contains("data-siteforge=\"footer.section.0\""),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn renders_page_with_hero_and_section() {
         let site = Site::starter();
         let page = &site.pages[0];
@@ -1944,7 +2022,7 @@ mod tests {
         .expect("oembed");
         assert!(
             html.contains(
-                r#"<div class="dd-oembed"><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9wgGcQ" title="YouTube video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen loading="lazy"></iframe></div>"#
+                r#"<div class="dd-oembed" data-siteforge="component.0.0.0"><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9wgGcQ" title="YouTube video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen loading="lazy"></iframe></div>"#
             ),
             "{html}"
         );
@@ -1955,7 +2033,7 @@ mod tests {
         .expect("vimeo");
         assert!(
             vimeo.contains(
-                r#"<div class="dd-oembed"><iframe src="https://player.vimeo.com/video/123456789" title="Vimeo video" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>"#
+                r#"<div class="dd-oembed" data-siteforge="component.0.0.0"><iframe src="https://player.vimeo.com/video/123456789" title="Vimeo video" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>"#
             ),
             "{vimeo}"
         );
@@ -1964,9 +2042,7 @@ mod tests {
             url: "javascript:alert(1)".to_string(),
         })))
         .expect("rejected oembed");
-        let start = rejected
-            .find(r#"<div class="dd-oembed">"#)
-            .expect("wrapper");
+        let start = rejected.find(r#"<div class="dd-oembed""#).expect("wrapper");
         let end = rejected[start..].find("</div>").expect("close") + start;
         let inner = &rejected[start..end];
         assert!(!inner.contains("<iframe"), "{inner}");
@@ -1988,7 +2064,7 @@ mod tests {
         )))
         .expect("headline");
         assert!(
-            html.contains("<h3 id=\"a-b\" class=\"dd-headline -center\">A &amp; B</h3>"),
+            html.contains("<h3 id=\"a-b\" class=\"dd-headline -center\" data-siteforge=\"component.0.0.0\">A &amp; B</h3>"),
             "{html}"
         );
         assert!(!html.contains("data-sal="), "{html}");
@@ -2011,7 +2087,7 @@ mod tests {
         .expect("headline sal");
         assert!(
             html.contains(
-                "<h2 id=\"hello\" class=\"dd-headline\" data-sal=\"fade\" data-sal-duration=\"500\">Hello</h2>"
+                "<h2 id=\"hello\" class=\"dd-headline\" data-sal=\"fade\" data-sal-duration=\"500\" data-siteforge=\"component.0.0.0\">Hello</h2>"
             ),
             "{html}"
         );
@@ -2039,15 +2115,15 @@ mod tests {
         section.columns[0].components.push(headline("A & B"));
         let html = render_page_html(&page).expect("headline ids");
         assert!(
-            html.contains(r#"<h2 id="services-2" class="dd-headline">Services</h2>"#),
+            html.contains(r#"<h2 id="services-2" class="dd-headline" data-siteforge="component.0.0.0">Services</h2>"#),
             "{html}"
         );
         assert!(
-            html.contains(r#"<h2 id="services-3" class="dd-headline">Services</h2>"#),
+            html.contains(r#"<h2 id="services-3" class="dd-headline" data-siteforge="component.0.0.1">Services</h2>"#),
             "{html}"
         );
         assert!(
-            html.contains(r#"<h2 id="a-b" class="dd-headline">A &amp; B</h2>"#),
+            html.contains(r#"<h2 id="a-b" class="dd-headline" data-siteforge="component.0.0.2">A &amp; B</h2>"#),
             "{html}"
         );
         assert!(html.contains(r#"id="services" aria-label="#), "{html}");
