@@ -310,7 +310,7 @@ impl EditFormState {
         self.set(field_id, new_value);
     }
 
-    /// Add a subform item after the highlighted one. Same rules as the TUI `A` key.
+    /// Add a subform item after the highlighted one.
     pub fn add_selected_sub_item(&mut self, field_id: &str) -> SubChange {
         let Some(field) = self.form.fields.iter().find(|field| field.id == field_id) else {
             return SubChange::Ignored;
@@ -344,7 +344,7 @@ impl EditFormState {
         SubChange::Added
     }
 
-    /// Remove the highlighted subform item. Same rules as the TUI `X` key.
+    /// Remove the highlighted subform item.
     pub fn remove_selected_sub_item(&mut self, field_id: &str) -> SubChange {
         let Some(field) = self.form.fields.iter().find(|field| field.id == field_id) else {
             return SubChange::Ignored;

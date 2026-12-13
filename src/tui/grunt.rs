@@ -1,4 +1,4 @@
-//! TUI Shift+B: run Lando/npx grunt in the background.
+//! TUI Ctrl+B: run Lando/npx grunt in the background.
 use super::*;
 
 impl App {

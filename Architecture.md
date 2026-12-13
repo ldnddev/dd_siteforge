@@ -68,7 +68,7 @@ Site
 
 **Top-level (Page node):** `dd-hero`, `dd-section`.
 
-**Section components:** `dd-alert`, `dd-banner`, `dd-blockquote`, `dd-card`, `dd-cta`, `dd-filmstrip`, `dd-image`, `dd-milestones`, `dd-modal`, `dd-rich_text`, `dd-slider`, `dd-alternating`, `dd-accordion`, `dd-navigation`, `dd-spacer`, `dd-tabs`, `dd-timeline`, `dd-search-results`, `dd-headline`.
+**Section components:** `dd-alert`, `dd-banner`, `dd-blockquote`, `dd-card`, `dd-cta`, `dd-filmstrip`, `dd-image`, `dd-milestones`, `dd-modal`, `dd-rich_text`, `dd-slider`, `dd-alternating`, `dd-accordion`, `dd-navigation`, `dd-spacer`, `dd-tabs`, `dd-timeline`, `dd-search-results`, `dd-headline`, `dd-oembed`.
 
 **Header / Footer slots:** every section component, including `dd-header-search` and `dd-header-menu`. Those two stay off page sections. `dd-hero` stays a page node.
 
@@ -96,10 +96,11 @@ Fields live in `crates/dd_siteforge_core/src/model.rs`, edit forms in `crates/dd
 - Data table: required caption, optional `-dense`, optional scroll label (default `"{caption}, scrollable"`), optional empty message, 1–5 columns (label / align / sortable), rows of text or `dd-badge` cells. First cell is `<th scope="row">`. No SAL. `sort_key` is derived from the column label slug. JS owns overflow `tabindex`/`role`/`aria-label`.
 - Search results: SAL component (`dd-search-results`) that renders the `.dd-search-page` form, status, and results list. Title, placeholder, and form action stay in the template. Kit JS fills results from `search-index.json`. Valid in page, header, and footer sections. Search-index export skips its copy; the page still indexes from `head.title`.
 - Headline: plain-text heading (`dd-headline`). The heading element is the root (`h2`–`h6`, default `h2`); there is no wrapper and no `h1`. Optional custom class and SAL sit on that element. The `id` is the kebab-case text (`Five Seconds` → `five-seconds`) so a table of contents can target it; duplicates and ids already used on the page get `-2`, `-3`, …. Kit `h2`–`h6` styles apply; no new stylesheet. Valid in page, header, and footer sections. Page health and the search index record the text as a heading.
+- oEmbed: YouTube or Vimeo URL (`dd-oembed`). Export wraps the player iframe in `<div class="dd-oembed">`. Insert lands only in a section column (page, header, or footer). A hero row rejects it. No SAL. The iframe title is "YouTube video" or "Vimeo video". Search index skips the URL.
 - Site options: header CTA + banner on `DdHeader`; footer blurb / copyright on `DdFooter`; optional GA4 measurement id (`G-` plus letters and digits) on `Site`. Export prints that id inside the Consent Mode block in `_head.hbs` and omits the block when the id is empty or invalid.
 - Static export: `crate::export::export_site(&site, &out, site_root)`. Writes page HTML (see slug rules above), copies Grunt `web/assets/{css,js,fonts,favicon,vendors}` when the dest is not already `web/` (does not clobber a local `grunt build`), fills missing fonts from `source/fonts` and favicon from `source/favicon`, copies `<site_dir>/source/images/` → `<out>/assets/images/`, plus `sitemap.xml`, `search-index.json`, `robots.txt`, and `404.html` when no author 404 page exists. `grunt build` copies the font files; `grunt favicon` rebuilds `web/assets/favicon/` from `source/favicon/favicon.png`.
 - `search-index.json` is a flattened per-page index for client-side JS search (`v`, `pages[]` with `url`, `path`, `title`, `description`, `body`, `headings`, optional `image`, the share image path). Same noindex skip as sitemap. Header/footer copy is omitted. `url` is `page_href`; `path` is the display path (`/` for home, `/{slug}/` pretty, `/{slug}.html` otherwise). Description is meta, then og, then a ~160-character body excerpt. Body is identifying copy with markdown stripped, whitespace collapsed, capped at 12k characters. Pages stamp `data-search-index="search-index.json"` on `<html>`; nested pages prefix that attribute with `../`.
-- Asset and page hrefs are relative to the export root (`assets/css/style.min.css`, `contact.html` or `contact/index.html`). Nested pages prepend `../`. `Shift+P` / `serve` start a local HTTP server so those paths resolve; a directory URL serves `index.html`.
+- Asset and page hrefs are relative to the export root (`assets/css/style.min.css`, `contact.html` or `contact/index.html`). Nested pages prepend `../`. `Ctrl+P` / `serve` start a local HTTP server so those paths resolve; a directory URL serves `index.html`.
 
 ## Validation
 
@@ -134,9 +135,9 @@ Bracketed paste is enabled for the session. `Event::Paste` inserts the clipboard
 | `F2` | Theme info modal (source + status + color details; same layout as F1) |
 | `F3` | Validate site → modal on errors, success toast otherwise |
 | `F4` | Page health for the current page (SEO, alt text, headings, internal links) |
-| `Shift+E` | Export site (validate gate → render → copy source/images/) |
-| `Shift+P` | Preview current page (validate → export → local HTTP server → browser). A second press re-exports and reuses the tab. Local HTML includes a live-reload snippet |
-| `Shift+B` | Build CSS/JS: `lando grunt build` when `.lando.yml` exists, else `npx grunt build` |
+| `Ctrl+E` | Export site (validate gate → render → copy source/images/) |
+| `Ctrl+P` | Preview current page (validate → export → local HTTP server → browser). A second press re-exports and reuses the tab. Local HTML includes a live-reload snippet |
+| `Ctrl+B` | Build CSS/JS: `lando grunt build` when `.lando.yml` exists, else `npx grunt build`. Inside tmux this chord does not arrive; build from the command palette |
 | `?` / `Ctrl+F` | Find in the site (page titles, copy, field values) and jump the tree |
 | `:` / `Ctrl+K` | Command palette |
 | `s` | Save (writes `<path>` + `<path>.backup`) |
@@ -149,11 +150,11 @@ Bracketed paste is enabled for the session. `Event::Paste` inserts the clipboard
 
 ### Pages panel (`[2] Pages`)
 
-`Shift+A` add (template picker, then page HEAD form) · `Shift+X` delete (confirm + session trash) · `u` undo delete · `Shift+J/K` reorder among siblings · `Space`/`h`/`l` expand/collapse nested slug children (`blog/entry` under `blog`) · `r` rename. The list is a tree by slug path; missing intermediate pages nest under the longest existing parent.
+`Ctrl+N` add (template picker, then page HEAD form) · `u` undo delete · `Space`/`h`/`l` expand/collapse nested slug children (`blog/entry` under `blog`) · `r` rename. The list is a tree by slug path; missing intermediate pages nest under the longest existing parent.
 
 ### Layout panel (`[3]`)
 
-`Up/Down` or `j/k` move row · `g`/`G` first/last · `h`/`l` collapse/expand · `Space` toggle expand · `Enter` edit row · `d` delete selected grain · `y` copy · `p` paste after · `u` undo · `Ctrl+R` redo · `.` repeat last insert · `J/K` move selected grain down/up · `C/V` add/remove column · `c/v` prev/next column · `r/f` edit column id/width-class (ids are `{section-id}-…`). Selecting `[HEAD]` prepends a page-health checklist in Details.
+`Up/Down` or `j/k` move row · `g` first · `h`/`l` collapse/expand · `Space` toggle expand · `Enter` edit row · `d` delete selected grain · `y` copy · `p` paste after · `u` undo · `Ctrl+R` redo · `.` repeat last insert · `c/v` prev/next column · `r/f` edit column id/width-class (ids are `{section-id}-…`). Selecting `[HEAD]` prepends a page-health checklist in Details.
 
 ### Edit modal
 

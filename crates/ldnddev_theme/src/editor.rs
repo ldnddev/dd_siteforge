@@ -174,13 +174,7 @@ impl ThemeEditor {
                 self.revert();
                 EditorOutcome::Closed { reverted: true }
             }
-            EditorKey::Char('y') | EditorKey::Char('Y') | EditorKey::Char('s') => {
-                EditorOutcome::RequestSave
-            }
-            EditorKey::Char('R') => {
-                self.reset_builtin();
-                EditorOutcome::PaletteChanged
-            }
+            EditorKey::Char('y') | EditorKey::Char('s') => EditorOutcome::RequestSave,
             EditorKey::Tab => {
                 self.save_target = self.save_target.toggled();
                 EditorOutcome::None
@@ -217,10 +211,6 @@ impl ThemeEditor {
             EditorKey::Left | EditorKey::Char('h') => self.nudge(-8),
             EditorKey::Right | EditorKey::Char('l') => self.nudge(8),
             EditorKey::Home | EditorKey::End | EditorKey::Delete => EditorOutcome::None,
-            EditorKey::Char('G') => {
-                self.select(self.fields.len().saturating_sub(1));
-                EditorOutcome::None
-            }
             _ => EditorOutcome::None,
         }
     }

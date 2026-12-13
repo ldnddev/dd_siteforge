@@ -914,7 +914,7 @@ fn followup_insert_footer_counts_the_context_and_keeps_data_table_interactive(
         shell.handle_key("/");
         let text = shell.visible_text();
         assert!(
-            text.contains("Enter inserts after the selection · 22 kinds"),
+            text.contains("Enter inserts after the selection · 23 kinds"),
             "{text}"
         );
         assert!(!text.contains("24 kinds"), "{text}");
@@ -929,21 +929,21 @@ fn followup_insert_footer_counts_the_context_and_keeps_data_table_interactive(
         shell.handle_key("/");
         let text = shell.visible_text();
         assert!(
-            text.contains("Enter inserts after the selection · 23 kinds"),
+            text.contains("Enter inserts after the selection · 24 kinds"),
             "{text}"
         );
-        assert!(!text.contains("24 kinds"), "{text}");
+        assert!(!text.contains("25 kinds"), "{text}");
         shell.handle_key("z");
         let text = shell.visible_text();
         assert!(
-            text.contains("23 kinds"),
+            text.contains("24 kinds"),
             "search keeps the context count, got {text}"
         );
         shell.handle_key("escape");
         shell.select_sidebar_label("Footer");
         shell.handle_key("/");
         assert!(
-            shell.visible_text().contains("23 kinds"),
+            shell.visible_text().contains("24 kinds"),
             "{}",
             shell.visible_text()
         );

@@ -8,6 +8,7 @@ use crate::model::{
     ButtonStyle, DATA_TABLE_MAX_COLUMNS, DataTableAlign, DataTableBadge, DataTableCellType,
     DdAccordion, DdAlert, DdAlternating, DdBanner, DdBlockquote, DdCard, DdCta, DdDataTable,
     DdFilmstrip, DdFooter, DdHead, DdHeader, DdHeadline, DdHero, DdLink, DdMilestones, DdModal,
+    DdOembed,
     DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline, Media, OembedProvider,
     Page, PageNode, SectionComponent, Site, html_id_from_text, parse_oembed_url, uniquify_id,
 };
@@ -355,6 +356,7 @@ fn render_section(
                 SectionComponent::DataTable(v) => render_data_table(r, v)?,
                 SectionComponent::SearchResults(v) => render_search_results(r, v)?,
                 SectionComponent::Headline(v) => render_headline(r, v, used_ids)?,
+                SectionComponent::Oembed(v) => render_oembed(r, v)?,
             };
             inner.push_str(&html);
             inner.push('\n');
@@ -1186,6 +1188,15 @@ fn reserve_component_ids(
     }
 }
 
+fn render_oembed(r: &Renderer, oembed: &DdOembed) -> anyhow::Result<String> {
+    r.render(
+        "dd-oembed",
+        &json!({
+            "iframe": oembed_iframe(&oembed.url),
+        }),
+    )
+}
+
 fn render_search_results(r: &Renderer, search: &DdSearchResults) -> anyhow::Result<String> {
     let data = json!({
         "sal_attr": sal_html_attrs(search.sal, search.sal_duration, search.sal_delay),
@@ -1922,6 +1933,44 @@ mod tests {
         assert!(html.contains("role=\"search\""), "{html}");
         assert!(html.contains("dd-search-page__results"), "{html}");
         assert!(!html.contains("data-sal="), "{html}");
+    }
+
+    #[test]
+    fn oembed_wraps_the_player_iframe() {
+        use crate::model::*;
+        let html = render_page_html(&page_with_component(SectionComponent::Oembed(DdOembed {
+            url: "https://youtu.be/dQw4w9wgGcQ".to_string(),
+        })))
+        .expect("oembed");
+        assert!(
+            html.contains(
+                r#"<div class="dd-oembed"><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9wgGcQ" title="YouTube video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen loading="lazy"></iframe></div>"#
+            ),
+            "{html}"
+        );
+
+        let vimeo = render_page_html(&page_with_component(SectionComponent::Oembed(DdOembed {
+            url: "https://vimeo.com/123456789".to_string(),
+        })))
+        .expect("vimeo");
+        assert!(
+            vimeo.contains(
+                r#"<div class="dd-oembed"><iframe src="https://player.vimeo.com/video/123456789" title="Vimeo video" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>"#
+            ),
+            "{vimeo}"
+        );
+
+        let rejected = render_page_html(&page_with_component(SectionComponent::Oembed(DdOembed {
+            url: "javascript:alert(1)".to_string(),
+        })))
+        .expect("rejected oembed");
+        let start = rejected
+            .find(r#"<div class="dd-oembed">"#)
+            .expect("wrapper");
+        let end = rejected[start..].find("</div>").expect("close") + start;
+        let inner = &rejected[start..end];
+        assert!(!inner.contains("<iframe"), "{inner}");
+        assert!(!inner.contains("javascript:"), "{inner}");
     }
 
     #[test]

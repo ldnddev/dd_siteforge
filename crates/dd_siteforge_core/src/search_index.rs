@@ -153,7 +153,8 @@ fn collect_component(
         SectionComponent::HeaderSearch(_)
         | SectionComponent::HeaderMenu(_)
         | SectionComponent::Spacer(_)
-        | SectionComponent::SearchResults(_) => {}
+        | SectionComponent::SearchResults(_)
+        | SectionComponent::Oembed(_) => {}
         SectionComponent::Headline(v) => {
             push_heading(headings, parts, &v.text);
         }

@@ -215,9 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn f1_inside_tmux_names_shift_b_and_the_palette() {
+    fn f1_inside_tmux_names_the_palette_for_build_and_new_site() {
         let text = plain(true);
-        assert!(text.contains("Shift+B"), "{text}");
+        assert!(!text.contains("Shift+B"), "{text}");
         assert!(text.contains("palette"), "{text}");
         assert!(!text.contains("Ctrl B"), "{text}");
         assert!(!text.contains("Ctrl Shift N"), "{text}");

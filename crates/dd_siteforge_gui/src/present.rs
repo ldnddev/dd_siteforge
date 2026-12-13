@@ -1095,7 +1095,7 @@ fn visible_fields(state: &EditFormState) -> Vec<FieldView> {
                     "JPG, PNG, WebP, GIF, SVG".to_string()
                 }),
                 FieldChrome::Collection => {
-                    Some("A add · X remove · Shift+J/K move · Enter edit".to_string())
+                    Some("Enter edit".to_string())
                 }
                 _ => None,
             };

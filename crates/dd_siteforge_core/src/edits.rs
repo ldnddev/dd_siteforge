@@ -381,4 +381,26 @@ mod tests {
         assert_eq!(section.columns.len(), 2);
         assert_eq!(section.columns[0].components.len(), 1);
     }
+
+    #[test]
+    fn oembed_inserts_only_inside_a_section() {
+        let mut site = Site::starter();
+        let err = insert_page_component(&mut site, 0, 0, 0, 0, ComponentKind::Oembed)
+            .expect_err("a hero is not a section");
+        assert!(
+            err.contains("not a section"),
+            "oembed insert on a hero should fail, got {err}"
+        );
+        let (at, message) =
+            insert_page_component(&mut site, 0, 1, 0, 0, ComponentKind::Oembed).unwrap();
+        assert_eq!(at, 0);
+        assert!(message.contains("dd-oembed"), "{message}");
+        let PageNode::Section(section) = &site.pages[0].nodes[1] else {
+            panic!("section");
+        };
+        assert!(matches!(
+            section.columns[0].components[0],
+            crate::model::SectionComponent::Oembed(_)
+        ));
+    }
 }

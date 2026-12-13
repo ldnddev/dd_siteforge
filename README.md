@@ -158,9 +158,9 @@ dd_siteforge
 
 `dd_siteforge` in a folder with `site.json` opens the TUI. `dd_siteforge site.json` and `dd_siteforge tui site.json` still work. Recents and the last page/tree row live in `~/.config/ldnddev/dd_siteforge/session.json`.
 
-In the TUI: `F1` opens Settings (theme on top, shortcuts below, on the right half). `F2` opens the same sheet. `?` find, `:` command palette, `Shift+E` export, `Shift+P` preview, `Shift+B` build CSS/JS, `Ctrl+Q` quit. Put images in `./source/images/`. The footer starts with `F1: Settings`.
+In the TUI: `F1` opens Settings (theme on top, shortcuts below, on the right half). `F2` opens the same sheet. `?` find, `:` command palette, `Ctrl+E` export, `Ctrl+P` preview, `Ctrl+B` build CSS/JS, `Ctrl+Q` quit. Put images in `./source/images/`. The footer starts with `F1: Settings`.
 
-`Shift+B` runs `lando grunt build` when `.lando.yml` is present, otherwise `npx grunt build`. Preview binds `127.0.0.1` and re-exports into the same local server on the next save.
+`Ctrl+B` runs `lando grunt build` when `.lando.yml` is present, otherwise `npx grunt build`. Inside tmux that chord does not arrive, so build from the command palette. Preview binds `127.0.0.1` and re-exports into the same local server on the next save.
 
 ## Commands
 
@@ -267,13 +267,13 @@ flowchart TD
   export --> files["HTML pages, 404.html, sitemap.xml, search-index.json, robots.txt"]
   export --> assets["copy web/assets, then source/fonts, source/favicon, source/images"]
 
-  tuiapp --> preview["Shift+P preview"]
+  tuiapp --> preview["Ctrl+P preview"]
   preview --> export
   preview --> http["serve.rs on 127.0.0.1"]
   files --> http
   assets --> http
 
-  tuiapp --> grunt["Shift+B"]
+  tuiapp --> grunt["Ctrl+B"]
   grunt --> lando{" .lando.yml ?"}
   lando -->|yes| landocmd["lando grunt build"]
   lando -->|no| npxcmd["npx grunt build"]

@@ -193,55 +193,13 @@ impl App {
                 None => return Some(ModalResult::CloseCancel),
             };
 
-        // SubForm collection handling: A/X/Enter/Up/Down operate on items list.
-        // Shift+J / Shift+K reorder the highlighted item among its siblings.
+        // SubForm collection handling: Enter/Up/Down operate on the items list.
         if is_subform {
-            let shift = key.modifiers.contains(KeyModifiers::SHIFT)
-                && !key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
-                KeyCode::Char('A') => {
-                    match state.add_selected_sub_item(field_id) {
-                        editform::SubChange::Added => {
-                            self.push_toast(ToastLevel::Success, "Item added.");
-                        }
-                        editform::SubChange::AtMax(max) => {
-                            self.push_toast(ToastLevel::Warning, format!("Maximum {max} item(s)."));
-                        }
-                        _ => {}
-                    }
-                    return Some(ModalResult::Continue);
-                }
-                KeyCode::Char('X') => {
-                    match state.remove_selected_sub_item(field_id) {
-                        editform::SubChange::Removed => {
-                            self.push_toast(ToastLevel::Info, "Item removed.");
-                        }
-                        editform::SubChange::AtMin(min_items) => {
-                            self.push_toast(
-                                ToastLevel::Warning,
-                                format!("Must keep at least {min_items} item(s)."),
-                            );
-                        }
-                        _ => {}
-                    }
-                    return Some(ModalResult::Continue);
-                }
-                KeyCode::Char('j' | 'J') if shift => {
-                    if state.move_selected_sub_item(field_id, true)
-                        == editform::SubChange::MovedDown
-                    {
-                        self.push_toast(ToastLevel::Success, "Moved item down.");
-                    }
-                    return Some(ModalResult::Continue);
-                }
-                KeyCode::Char('k' | 'K') if shift => {
-                    if state.move_selected_sub_item(field_id, false) == editform::SubChange::MovedUp
-                    {
-                        self.push_toast(ToastLevel::Success, "Moved item up.");
-                    }
-                    return Some(ModalResult::Continue);
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
+                KeyCode::Up | KeyCode::Char('k')
+                    if !matches!(key.code, KeyCode::Char(_))
+                        || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                {
                     let selected = state.selected_sub_item.get(field_id).copied().unwrap_or(0);
                     let items_len = state.sub_state.get(field_id).map(|v| v.len()).unwrap_or(0);
                     if items_len == 0 || selected == 0 {
@@ -260,7 +218,10 @@ impl App {
                     }
                     return Some(ModalResult::Continue);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
+                KeyCode::Down | KeyCode::Char('j')
+                    if !matches!(key.code, KeyCode::Char(_))
+                        || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                {
                     let selected = state.selected_sub_item.get(field_id).copied().unwrap_or(0);
                     let items_len = state.sub_state.get(field_id).map(|v| v.len()).unwrap_or(0);
                     if selected + 1 < items_len {

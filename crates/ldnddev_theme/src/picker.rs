@@ -95,10 +95,8 @@ impl ThemePicker {
                 self.palette = self.snapshot.clone();
                 PickerOutcome::Closed { reverted: true }
             }
-            EditorKey::Char('y') | EditorKey::Char('Y') | EditorKey::Char('s') => {
-                PickerOutcome::RequestSave
-            }
-            EditorKey::Char('e') | EditorKey::Char('E') => PickerOutcome::EditColors,
+            EditorKey::Char('y') | EditorKey::Char('s') => PickerOutcome::RequestSave,
+            EditorKey::Char('e') => PickerOutcome::EditColors,
             EditorKey::Tab => {
                 self.save_target = self.save_target.toggled();
                 PickerOutcome::None
@@ -110,10 +108,6 @@ impl ThemePicker {
             }
             EditorKey::Up | EditorKey::Char('k') => {
                 self.select(self.selected.saturating_sub(1));
-                PickerOutcome::None
-            }
-            EditorKey::Char('G') => {
-                self.select(self.rows.len().saturating_sub(1));
                 PickerOutcome::None
             }
             EditorKey::Char('g') => {

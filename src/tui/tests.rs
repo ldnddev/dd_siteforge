@@ -126,13 +126,13 @@ fn dd_card_keyflow_add_remove_items_with_min_guard() {
     let mut app = app_with_card();
     assert_eq!(selected_card(&app).items.len(), 1);
 
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    app.add_selected_collection_item();
     assert_eq!(selected_card(&app).items.len(), 2);
 
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    app.remove_selected_collection_item();
     assert_eq!(selected_card(&app).items.len(), 1);
 
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    app.remove_selected_collection_item();
     assert_eq!(selected_card(&app).items.len(), 1);
     let last = app.toasts.last().expect("expected a toast for min guard");
     assert!(last.message.contains("must keep at least one item"));
@@ -216,10 +216,10 @@ fn cta_links_subform_add_and_cap() {
     open_form_edit_on_selected_cta(&mut app);
     tab_to_links_field(&mut app);
     // default CTA already has 1 link; add up to 4.
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    add_open_subform(&mut app);
+    add_open_subform(&mut app);
+    add_open_subform(&mut app);
+    add_open_subform(&mut app);
     let len = match &app.modal {
         Some(Modal::FormEdit { state, .. }) => {
             state.sub_state.get("links").map(|v| v.len()).unwrap_or(0)
@@ -1790,7 +1790,7 @@ fn data_table_add_remove_rows_allows_empty() {
         },
         _ => panic!("expected Section"),
     }
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    app.add_selected_collection_item();
     match &app.site.pages[0].nodes[1] {
         PageNode::Section(s) => match &s.columns[0].components[0] {
             dd_siteforge_core::model::SectionComponent::DataTable(t) => {
@@ -1801,8 +1801,8 @@ fn data_table_add_remove_rows_allows_empty() {
         },
         _ => panic!("expected Section"),
     }
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    app.remove_selected_collection_item();
+    app.remove_selected_collection_item();
     match &app.site.pages[0].nodes[1] {
         PageNode::Section(s) => match &s.columns[0].components[0] {
             dd_siteforge_core::model::SectionComponent::DataTable(t) => assert!(t.rows.is_empty()),
@@ -2073,7 +2073,7 @@ fn add_column_prefixes_id_with_section_id() {
     app.selected_node = 1;
     app.selected_region = SelectedRegion::Page;
     app.sync_tree_row_with_selection();
-    send_key(&mut app, KeyCode::Char('C'), KeyModifiers::SHIFT);
+    app.add_column();
     if let PageNode::Section(s) = &app.site.pages[0].nodes[1] {
         assert_eq!(s.columns.len(), 2);
         assert_eq!(s.columns[0].id, "section-1-column-1");
@@ -2196,7 +2196,7 @@ fn tier_d_navigation_button_saves_url() {
 }
 
 #[test]
-fn navigation_menu_and_submenu_reorder_with_shift_jk() {
+fn navigation_menu_and_submenu_reorder() {
     let mut app = app_with_component(ComponentKind::Navigation);
     if let PageNode::Section(section) = &mut app.site.pages[0].nodes[1] {
         let dd_siteforge_core::model::SectionComponent::Navigation(nav) =
@@ -2220,29 +2220,29 @@ fn navigation_menu_and_submenu_reorder_with_shift_jk() {
     assert_eq!(subform_selected(&app), 1);
     assert_eq!(subform_labels(&app), vec!["Home", "About", "Contact"]);
 
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, true);
     assert_eq!(subform_selected(&app), 2);
     assert_eq!(subform_labels(&app), vec!["Home", "Contact", "About"]);
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, true);
     assert_eq!(subform_selected(&app), 2);
     assert_eq!(subform_labels(&app), vec!["Home", "Contact", "About"]);
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, false);
     assert_eq!(subform_selected(&app), 1);
     assert_eq!(subform_labels(&app), vec!["Home", "About", "Contact"]);
 
     send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     tab_to_items_field(&mut app);
     assert_eq!(subform_labels(&app), vec!["Blog", "News"]);
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, false);
     assert_eq!(subform_selected(&app), 0);
     assert_eq!(subform_labels(&app), vec!["Blog", "News"]);
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, true);
     assert_eq!(subform_selected(&app), 1);
     assert_eq!(subform_labels(&app), vec!["News", "Blog"]);
 
     send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert_eq!(subform_labels(&app), vec!["Home", "About", "Contact"]);
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    move_open_subform(&mut app, false);
     assert_eq!(subform_selected(&app), 0);
     assert_eq!(subform_labels(&app), vec!["About", "Home", "Contact"]);
     send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
@@ -2304,9 +2304,24 @@ fn subform_selected(app: &App) -> usize {
     state.selected_sub_item.get(field_id).copied().unwrap_or(0)
 }
 
+fn add_open_subform(app: &mut App) {
+    let Some(Modal::FormEdit { state, .. }) = &mut app.modal else {
+        panic!("expected FormEdit");
+    };
+    let field_id = state.form.fields[state.focused_field].id;
+    state.add_selected_sub_item(field_id);
+}
+
+fn move_open_subform(app: &mut App, down: bool) {
+    let Some(Modal::FormEdit { state, .. }) = &mut app.modal else {
+        panic!("expected FormEdit");
+    };
+    let field_id = state.form.fields[state.focused_field].id;
+    state.move_selected_sub_item(field_id, down);
+}
+
 #[test]
-#[allow(non_snake_case)]
-fn tier_b_add_item_via_A_key() {
+fn tier_b_add_item() {
     let mut app = app_with_component(ComponentKind::Accordion);
     open_form_edit_on_page_component(&mut app);
     tab_to_items_field(&mut app);
@@ -2316,14 +2331,14 @@ fn tier_b_add_item_via_A_key() {
         }
         _ => panic!("expected FormEdit"),
     };
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    add_open_subform(&mut app);
     let after = match app.modal.as_ref() {
         Some(Modal::FormEdit { state, .. }) => {
             state.sub_state.get("items").map(|v| v.len()).unwrap_or(0)
         }
         _ => panic!("expected FormEdit"),
     };
-    assert_eq!(after, before + 1, "A should add one item");
+    assert_eq!(after, before + 1, "adding a subform item increases the count");
 }
 
 #[test]
@@ -2752,7 +2767,7 @@ fn form_value(app: &App, id: &str) -> String {
 
 fn pick_new_page_template(app: &mut App, selected: usize) {
     app.selected_sidebar_section = SidebarSection::Pages;
-    send_key(app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    send_key(app, KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(matches!(app.modal, Some(Modal::TemplatePicker { .. })));
     for _ in 0..selected {
         send_key(app, KeyCode::Down, KeyModifiers::NONE);
@@ -2779,7 +2794,7 @@ fn save_new_page_head(app: &mut App, title: &str) {
 }
 
 #[test]
-fn pages_panel_shift_a_opens_template_picker_then_head_form_then_inserts_blank_page() {
+fn pages_panel_ctrl_n_opens_template_picker_then_head_form_then_inserts_blank_page() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -2965,7 +2980,7 @@ fn pages_panel_add_ctrl_s_without_title_keeps_form_open() {
 }
 
 #[test]
-fn pages_panel_shift_x_on_last_page_refuses_delete() {
+fn pages_panel_delete_on_last_page_refuses() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -2977,6 +2992,13 @@ fn pages_panel_shift_x_on_last_page_refuses_delete() {
     assert_eq!(app.site.pages.len(), 1);
 
     send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    assert!(app.modal.is_none(), "Shift+X is a letter, not delete");
+    assert!(
+        app.toasts
+            .iter()
+            .all(|toast| !toast.message.to_lowercase().contains("cannot delete"))
+    );
+    app.commit_delete_page();
     assert!(app.modal.is_none(), "no confirm modal should open");
     assert_eq!(app.site.pages.len(), 1, "page must not be deleted");
     let last = app.toasts.last().expect("expected a warning toast");
@@ -2985,7 +3007,7 @@ fn pages_panel_shift_x_on_last_page_refuses_delete() {
 }
 
 #[test]
-fn pages_panel_shift_x_prompts_then_y_deletes_and_pushes_trash() {
+fn pages_panel_confirm_y_deletes_and_pushes_trash() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3003,6 +3025,11 @@ fn pages_panel_shift_x_prompts_then_y_deletes_and_pushes_trash() {
     app.selected_page = 1;
 
     send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    assert!(app.modal.is_none(), "Shift+X must not open delete");
+    app.modal = Some(Modal::ConfirmPrompt {
+        message: "Delete this page?".to_string(),
+        on_confirm: ConfirmKind::DeletePage,
+    });
     assert!(matches!(app.modal, Some(Modal::ConfirmPrompt { .. })));
 
     send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
@@ -3013,7 +3040,7 @@ fn pages_panel_shift_x_prompts_then_y_deletes_and_pushes_trash() {
 }
 
 #[test]
-fn pages_panel_shift_x_prompts_then_n_cancels() {
+fn pages_panel_confirm_n_cancels() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3030,7 +3057,10 @@ fn pages_panel_shift_x_prompts_then_n_cancels() {
         ));
     app.selected_page = 1;
 
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
+    app.modal = Some(Modal::ConfirmPrompt {
+        message: "Delete this page?".to_string(),
+        on_confirm: ConfirmKind::DeletePage,
+    });
     send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
     assert!(app.modal.is_none());
     assert_eq!(app.site.pages.len(), 2);
@@ -3088,7 +3118,7 @@ fn pages_panel_u_with_empty_trash_is_noop() {
 }
 
 #[test]
-fn pages_panel_shift_j_moves_current_page_down() {
+fn pages_panel_move_down_swaps_with_the_next_page() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3112,13 +3142,15 @@ fn pages_panel_shift_j_moves_current_page_down() {
     app.selected_page = 0;
 
     send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert_eq!(app.site.pages[0].head.title, "Home");
+    assert!(app.move_selected_page_among_siblings(true));
     assert_eq!(app.site.pages[0].head.title, "Contact");
     assert_eq!(app.site.pages[1].head.title, "Home");
     assert_eq!(app.selected_page, 1);
 }
 
 #[test]
-fn pages_panel_shift_k_moves_current_page_up() {
+fn pages_panel_move_up_swaps_with_the_previous_page() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3135,14 +3167,14 @@ fn pages_panel_shift_k_moves_current_page_up() {
         ));
     app.selected_page = 1;
 
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    assert!(app.move_selected_page_among_siblings(false));
     assert_eq!(app.site.pages[0].head.title, "Contact");
     assert_eq!(app.site.pages[1].head.title, "Home");
     assert_eq!(app.selected_page, 0);
 }
 
 #[test]
-fn pages_panel_shift_j_at_last_is_noop() {
+fn pages_panel_move_down_at_last_is_noop() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3152,7 +3184,7 @@ fn pages_panel_shift_j_at_last_is_noop() {
     );
     app.selected_sidebar_section = SidebarSection::Pages;
     app.selected_page = 0;
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert!(!app.move_selected_page_among_siblings(true));
     assert_eq!(app.selected_page, 0);
     assert_eq!(app.site.pages[0].head.title, "Home");
 }
@@ -3307,7 +3339,7 @@ fn pages_tree_collapse_moves_focus_from_child_to_parent() {
 }
 
 #[test]
-fn pages_tree_shift_j_moves_among_siblings_only() {
+fn pages_tree_move_stays_among_siblings_only() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -3320,12 +3352,12 @@ fn pages_tree_shift_j_moves_among_siblings_only() {
     app.site.pages.push(blank_page("Hello", "blog/hello"));
     app.site.pages.push(blank_page("World", "blog/world"));
     app.selected_page = 2;
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert!(app.move_selected_page_among_siblings(true));
     assert_eq!(app.site.pages[app.selected_page].slug, "blog/hello");
     assert_eq!(app.site.pages[2].slug, "blog/world");
     assert_eq!(app.site.pages[3].slug, "blog/hello");
     app.selected_page = 1;
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert!(!app.move_selected_page_among_siblings(true));
     assert_eq!(
         app.site.pages[app.selected_page].slug, "blog",
         "parent should not swap with a child"
@@ -4298,7 +4330,7 @@ fn bare_site_json_name_exports_into_the_working_directory() {
 }
 
 #[test]
-fn e_key_with_validation_errors_opens_validation_modal() {
+fn ctrl_e_with_validation_errors_opens_validation_modal() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -4307,7 +4339,7 @@ fn e_key_with_validation_errors_opens_validation_modal() {
         None,
     );
     app.site.pages[0].slug = "".to_string();
-    send_key(&mut app, KeyCode::Char('E'), KeyModifiers::SHIFT);
+    send_key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
     assert!(matches!(app.modal, Some(Modal::ValidationErrors { .. })));
 }
 
@@ -4385,7 +4417,7 @@ fn double_click_page_in_nodes_panel_switches_to_page_and_opens_head_edit() {
 }
 
 #[test]
-fn e_key_with_clean_site_and_no_export_dir_opens_path_prompt() {
+fn ctrl_e_with_clean_site_and_no_export_dir_opens_path_prompt() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -4394,7 +4426,31 @@ fn e_key_with_clean_site_and_no_export_dir_opens_path_prompt() {
         None,
     );
     send_key(&mut app, KeyCode::Char('E'), KeyModifiers::SHIFT);
+    assert!(
+        app.modal.is_none(),
+        "Shift+E types a letter and must not export"
+    );
+    send_key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
     assert!(matches!(app.modal, Some(Modal::ExportPathPrompt { .. })));
+}
+
+#[test]
+fn shift_e_in_a_text_field_inserts_e_and_does_not_export() {
+    let mut app = app_with_component(ComponentKind::Headline);
+    open_form_edit_on_page_component(&mut app);
+    send_key(&mut app, KeyCode::Char('E'), KeyModifiers::SHIFT);
+    assert!(
+        matches!(app.modal, Some(Modal::FormEdit { .. })),
+        "Shift+E must stay in the form"
+    );
+    assert!(
+        form_value(&app, "text").ends_with('E'),
+        "Shift+E should insert E, got {}",
+        form_value(&app, "text")
+    );
+    send_key(&mut app, KeyCode::Char('E'), KeyModifiers::NONE);
+    assert!(form_value(&app, "text").ends_with("EE"));
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
 }
 
 #[test]
@@ -4732,7 +4788,7 @@ fn current_page_slug_for_preview_returns_selected_page_slug() {
 }
 
 #[test]
-fn shift_p_with_validation_errors_opens_validation_modal() {
+fn ctrl_p_with_validation_errors_opens_validation_modal() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -4742,6 +4798,8 @@ fn shift_p_with_validation_errors_opens_validation_modal() {
     );
     app.site.pages[0].slug = "".to_string();
     send_key(&mut app, KeyCode::Char('P'), KeyModifiers::SHIFT);
+    assert!(app.modal.is_none(), "Shift+P must not preview");
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     assert!(matches!(app.modal, Some(Modal::ValidationErrors { .. })));
 }
 
@@ -4829,7 +4887,7 @@ fn form_save_refreshes_running_preview() {
 }
 
 #[test]
-fn shift_p_with_clean_site_and_no_export_dir_opens_preview_path_prompt() {
+fn ctrl_p_with_clean_site_and_no_export_dir_opens_preview_path_prompt() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -4837,7 +4895,7 @@ fn shift_p_with_clean_site_and_no_export_dir_opens_preview_path_prompt() {
         "default".to_string(),
         None,
     );
-    send_key(&mut app, KeyCode::Char('P'), KeyModifiers::SHIFT);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     assert!(matches!(app.modal, Some(Modal::PreviewPathPrompt { .. })));
 }
 
@@ -5219,6 +5277,8 @@ fn jk_reorders_nodes() {
     app.page_head_selected = false;
     app.sync_tree_row_with_selection();
     send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    assert!(matches!(app.site.pages[0].nodes[0], PageNode::Hero(_)));
+    app.move_selected_row(1);
     assert!(matches!(app.site.pages[0].nodes[0], PageNode::Section(_)));
     assert!(matches!(app.site.pages[0].nodes[1], PageNode::Hero(_)));
     assert!(
@@ -5229,7 +5289,7 @@ fn jk_reorders_nodes() {
         "hero should stay selected after moving down, got {:?}",
         app.selected_tree_row_kind()
     );
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    app.move_selected_row(-1);
     assert!(matches!(app.site.pages[0].nodes[0], PageNode::Hero(_)));
     assert!(
         matches!(
@@ -5254,7 +5314,7 @@ fn shift_jk_keeps_focus_on_moved_component() {
             ..
         })
     ));
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    app.move_selected_row(1);
     assert!(
         matches!(
             app.selected_tree_row_kind(),
@@ -5275,7 +5335,7 @@ fn shift_jk_keeps_focus_on_moved_component() {
         }
         _ => panic!("expected section"),
     }
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    app.move_selected_row(-1);
     assert!(matches!(
         app.selected_tree_row_kind(),
         Some(TreeRowKind::Component {
@@ -5313,7 +5373,7 @@ fn shift_jk_keeps_focus_on_moved_collection_item() {
         .expect("card item row");
     app.selected_tree_row = idx;
     app.apply_tree_row_selection(rows[idx]);
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    app.move_selected_row(1);
     assert!(
         matches!(
             app.selected_tree_row_kind(),
@@ -5322,7 +5382,7 @@ fn shift_jk_keeps_focus_on_moved_collection_item() {
         "moved card item should stay selected, got {:?}",
         app.selected_tree_row_kind()
     );
-    send_key(&mut app, KeyCode::Char('K'), KeyModifiers::SHIFT);
+    app.move_selected_row(-1);
     assert!(matches!(
         app.selected_tree_row_kind(),
         Some(TreeRowKind::CardItem { item_idx: 0, .. })
@@ -5360,7 +5420,7 @@ fn shift_jk_keeps_focus_on_moved_header_component() {
         .expect("header component row");
     app.selected_tree_row = idx;
     app.apply_tree_row_selection(rows[idx]);
-    send_key(&mut app, KeyCode::Char('J'), KeyModifiers::SHIFT);
+    app.move_selected_row(1);
     assert!(
         matches!(
             app.selected_tree_row_kind(),
@@ -5713,9 +5773,7 @@ const FOOTER_TOKEN_ALLOWLIST: &[&str] = &[
     "Ctrl+Q: Quit",
     "r:Rename",
     "Ctrl+N:Add",
-    "Shift+X:Del",
     "u:Undo-page",
-    "Shift+J/K:Move",
     "Enter:Edit",
     "j/k:Site/Header/Footer",
     "j/k:Scroll",
@@ -5725,7 +5783,6 @@ const FOOTER_TOKEN_ALLOWLIST: &[&str] = &[
     "p:Paste",
     "u:Undo-tree",
     "r:Col-id",
-    "J/K:Move",
     "Ctrl+P:Preview",
     "Ctrl+S:Save",
     "Tab:Field",
@@ -5773,13 +5830,15 @@ fn footer_hint_pages_includes_f1_f2_and_keeps_whole_tokens() {
     for width in [60_u16, 80, 110] {
         assert_footer_hint_shape(&app.footer_hint(width), width);
     }
-    let pages_medium = "F1: Settings  Ctrl+N:Add  Shift+X:Del  u:Undo-page  r:Rename  Shift+J/K:Move  Ctrl+Q: Quit";
+    let pages_medium = "F1: Settings  Ctrl+N:Add  u:Undo-page  r:Rename  Ctrl+Q: Quit";
     let at_80 = app.footer_hint(80);
     if pages_medium.chars().count() <= 80 {
-        assert!(at_80.contains("Shift+J/K:Move"), "{at_80}");
+        assert!(at_80.contains("Ctrl+N:Add"), "{at_80}");
+        assert!(!at_80.contains("Shift+"), "{at_80}");
     }
     let at_110 = app.footer_hint(110);
-    assert!(at_110.contains("Shift+J/K:Move"), "{at_110}");
+    assert!(at_110.contains("Ctrl+N:Add"), "{at_110}");
+    assert!(!at_110.contains("Shift+"), "{at_110}");
     let pages_wide = format!("{pages_medium}  (mouse: click/scroll)");
     if pages_wide.chars().count() <= 110 {
         assert!(at_110.contains("(mouse: click/scroll)"), "{at_110}");
@@ -5798,7 +5857,7 @@ fn footer_hint_layouts_includes_f2() {
     for width in [60_u16, 80, 110] {
         assert_footer_hint_shape(&app.footer_hint(width), width);
     }
-    let layouts_scoped = "F1: Settings  /:Insert  Enter:Edit  d:Del  y:Copy  p:Paste  u:Undo-tree  r:Col-id  J/K:Move  Ctrl+P:Preview  Ctrl+Q: Quit";
+    let layouts_scoped = "F1: Settings  /:Insert  Enter:Edit  d:Del  y:Copy  p:Paste  u:Undo-tree  r:Col-id  Ctrl+P:Preview  Ctrl+Q: Quit";
     let at_110 = app.footer_hint(110);
     assert!(at_110.contains("y:Copy"), "{at_110}");
     assert!(at_110.contains("p:Paste"), "{at_110}");
@@ -6071,6 +6130,12 @@ fn key_4_then_k_page_g_scroll_details_and_tab_stays_next_page() {
     assert_eq!(app.details_scroll_row, 5.min(max));
 
     send_key(&mut app, KeyCode::Char('G'), KeyModifiers::SHIFT);
+    assert_eq!(app.details_scroll_row, 5.min(max));
+    while app.details_scroll_row < max {
+        let before = app.details_scroll_row;
+        send_key(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+        assert!(app.details_scroll_row > before);
+    }
     assert_eq!(app.details_scroll_row, max);
 
     send_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
@@ -6764,6 +6829,7 @@ fn insert_picker_allowed_kinds_match_focused_region() {
     assert!(page.contains(&ComponentKind::Section));
     assert!(page.contains(&ComponentKind::SearchResults));
     assert!(page.contains(&ComponentKind::Headline));
+    assert!(page.contains(&ComponentKind::Oembed));
     assert!(page.contains(&ComponentKind::Spacer));
     assert!(!page.contains(&ComponentKind::HeaderSearch));
     assert!(!page.contains(&ComponentKind::HeaderMenu));
@@ -6773,6 +6839,7 @@ fn insert_picker_allowed_kinds_match_focused_region() {
     assert!(!header.contains(&ComponentKind::Hero));
     assert!(header.contains(&ComponentKind::SearchResults));
     assert!(header.contains(&ComponentKind::Headline));
+    assert!(header.contains(&ComponentKind::Oembed));
     assert!(header.contains(&ComponentKind::Spacer));
     assert!(header.contains(&ComponentKind::Section));
     assert!(header.contains(&ComponentKind::HeaderSearch));
@@ -6784,6 +6851,7 @@ fn insert_picker_allowed_kinds_match_focused_region() {
     assert!(!footer.contains(&ComponentKind::Hero));
     assert!(footer.contains(&ComponentKind::SearchResults));
     assert!(footer.contains(&ComponentKind::Headline));
+    assert!(footer.contains(&ComponentKind::Oembed));
     assert!(footer.contains(&ComponentKind::Spacer));
     assert!(footer.contains(&ComponentKind::Section));
     assert!(footer.contains(&ComponentKind::HeaderSearch));
@@ -7191,15 +7259,14 @@ fn site_column_keys_warn_and_do_not_mutate_page() {
         PageNode::Section(section) => section.columns.len(),
         _ => panic!("expected section"),
     };
+    let toasts = app.toasts.len();
     send_key(&mut app, KeyCode::Char('C'), KeyModifiers::SHIFT);
     let cols_after = match &app.site.pages[0].nodes[1] {
         PageNode::Section(section) => section.columns.len(),
         _ => panic!("expected section"),
     };
     assert_eq!(cols_after, cols_before);
-    let last = app.toasts.last().expect("expected warning toast");
-    assert_eq!(last.level, ToastLevel::Warning);
-    assert_eq!(last.message, "Not available on Site settings.");
+    assert_eq!(app.toasts.len(), toasts);
 }
 
 #[test]
@@ -7242,11 +7309,10 @@ fn site_shift_a_does_not_add_collection_items() {
     let mut app = app_with_card();
     let items_before = selected_card(&app).items.len();
     app.selected_region = SelectedRegion::Site;
+    let toasts = app.toasts.len();
     send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
     assert_eq!(selected_card(&app).items.len(), items_before);
-    let last = app.toasts.last().expect("expected warning toast");
-    assert_eq!(last.level, ToastLevel::Warning);
-    assert_eq!(last.message, "Not available on Site settings.");
+    assert_eq!(app.toasts.len(), toasts);
 }
 
 #[test]
@@ -8037,11 +8103,11 @@ fn tui_parity_site(site: Site) -> Site {
             .position(|field| field.id == "items")
             .unwrap();
         state.focused_field = index;
+        state.add_selected_sub_item("items");
+        state.add_selected_sub_item("items");
+        state.move_selected_sub_item("items", true);
+        state.remove_selected_sub_item("items");
     }
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('j'), KeyModifiers::SHIFT);
-    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::SHIFT);
     send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     app.selected_node = 1;
     app.add_column();
@@ -8108,7 +8174,7 @@ fn gui_parity_site(mut site: Site) -> Site {
 }
 
 #[test]
-fn shift_b_outside_tmux_still_says_ctrl_b_once() {
+fn shift_b_and_shift_e_do_not_build_or_export() {
     let mut app = App::new(
         Site::starter(),
         None,
@@ -8118,28 +8184,21 @@ fn shift_b_outside_tmux_still_says_ctrl_b_once() {
     );
     assert!(!app.in_tmux);
     send_key(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
-    assert_eq!(app.footer_hint(80), "Build is now Ctrl+B");
-    send_key(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
-    assert_ne!(app.footer_hint(80), "Build is now Ctrl+B");
-}
+    send_key(&mut app, KeyCode::Char('E'), KeyModifiers::SHIFT);
+    assert!(app.modal.is_none());
+    let hint = app.footer_hint(80);
+    assert!(!hint.contains("Shift+"), "{hint}");
+    assert!(!hint.contains("Build is"), "{hint}");
+    assert!(!hint.contains("Export is"), "{hint}");
 
-#[test]
-fn shift_b_inside_tmux_names_shift_b_and_the_palette_once() {
-    let mut app = App::new(
-        Site::starter(),
-        None,
-        AppTheme::default(),
-        "default".to_string(),
-        None,
-    );
     app.in_tmux = true;
     app.input_mode = dd_siteforge_core::commands::InputMode::Tmux;
     send_key(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
-    assert_eq!(app.footer_hint(80), "Build is Shift+B (or use the palette)");
-    send_key(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
-    assert_ne!(app.footer_hint(80), "Build is Shift+B (or use the palette)");
     send_key(&mut app, KeyCode::Char('E'), KeyModifiers::SHIFT);
-    assert_eq!(app.footer_hint(80), "Export is now Ctrl+E");
+    assert!(app.modal.is_none());
+    let hint = app.footer_hint(80);
+    assert!(!hint.contains("Shift+B"), "{hint}");
+    assert!(!hint.contains("Export is"), "{hint}");
 }
 
 #[test]
