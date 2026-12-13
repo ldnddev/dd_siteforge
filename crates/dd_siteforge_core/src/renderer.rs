@@ -89,6 +89,7 @@ pub fn render_page_html_with_chrome(
             "body_class": format!("page page-{body_slug}"),
         }),
     )?;
+    let html = root_local_image_urls(&html);
     let prefix =
         crate::model::url_prefix_for_page(&page.slug, site.pretty_urls, site.base_url.as_deref());
     Ok(ensure_blank_noopener(&prefix_relative_urls(&html, &prefix)))
@@ -1681,10 +1682,44 @@ fn public_url(stored: &str) -> String {
         || safe.starts_with("mailto:")
         || safe.starts_with("tel:")
     {
-        safe
-    } else {
-        safe.trim_start_matches('/').to_string()
+        return safe;
     }
+    if let Some(rooted) = rooted_local_image(&safe) {
+        return rooted;
+    }
+    safe.trim_start_matches('/').to_string()
+}
+
+/// Author images live in `source/images/` and export to `assets/images/`.
+/// The HTML URL is root-relative so a page that is not at `/` still loads them.
+fn rooted_local_image(url: &str) -> Option<String> {
+    if crate::og_image::source_image_rel(url).is_none() {
+        return None;
+    }
+    let trimmed = url.trim_start_matches('/');
+    Some(format!("/{trimmed}"))
+}
+
+/// Rewrite `assets/images/…` in the finished HTML to `/assets/images/…`.
+/// Values that already start with `/` or sit inside another path are left alone.
+fn root_local_image_urls(html: &str) -> String {
+    const NEEDLE: &str = "assets/images/";
+    let mut out = String::with_capacity(html.len() + 8);
+    let mut rest = html;
+    while let Some(index) = rest.find(NEEDLE) {
+        let root = match rest[..index].chars().next_back() {
+            Some('"' | '\'' | '(' | ',' | ' ' | '\t' | '\n') | None => true,
+            _ => false,
+        };
+        out.push_str(&rest[..index]);
+        if root {
+            out.push('/');
+        }
+        out.push_str(NEEDLE);
+        rest = &rest[index + NEEDLE.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `target="_blank"` without `rel=noopener` lets the opened page navigate the
@@ -1783,6 +1818,9 @@ fn resolve_head_asset_url(stored: &str, site: &Site, page: &Page) -> String {
     }
     if let Some(abs) = crate::model::absolute_url(site.base_url.as_deref(), &u) {
         return abs;
+    }
+    if u.starts_with('/') {
+        return u;
     }
     let prefix =
         crate::model::url_prefix_for_page(&page.slug, site.pretty_urls, site.base_url.as_deref());
@@ -1989,7 +2027,7 @@ mod tests {
         assert!(html.contains("<h4>Next</h4>"), "{html}");
         assert!(html.contains("datetime=\"2024-07-01\""), "{html}");
         assert!(html.contains("dd-timeline__text"), "{html}");
-        assert!(html.contains("src=\"assets/images/v1.jpg\""), "{html}");
+        assert!(html.contains("src=\"/assets/images/v1.jpg\""), "{html}");
         assert!(html.contains("data-sal=\"fade\""), "{html}");
         assert!(html.contains("data-sal-delay=\"100\""), "{html}");
     }
@@ -2809,6 +2847,12 @@ mod tests {
             super::render_page_html_with_chrome(&r, &site.pages[0], "", "", &site, None).unwrap();
         assert!(html.contains("../../assets/css/style.min.css"), "{html}");
         assert!(html.contains("../../assets/js/main.min.js"), "{html}");
+        assert!(html.contains("src=\"/assets/images/hero.jpg\""), "{html}");
+        assert!(html.contains("url('/assets/images/hero.jpg')"), "{html}");
+        assert!(
+            !html.contains("src=\"../../assets/images/hero.jpg\""),
+            "{html}"
+        );
         assert!(
             html.contains("data-search-index=\"/search-index.json\"")
                 || html.contains("data-search-index=\"../../search-index.json\""),
@@ -2869,6 +2913,23 @@ mod tests {
             ),
             "{html}"
         );
+    }
+
+    #[test]
+    fn local_image_urls_gain_a_leading_slash() {
+        let html = r#"<img src="assets/images/shot.png"><img src="/assets/images/shot.png"><img src="https://ex.com/assets/images/shot.png"><source srcset="assets/images/a.png 1x, assets/images/b.png 2x"><style>url('assets/images/shot.png')</style>"#;
+        let out = super::root_local_image_urls(html);
+        assert!(out.contains(r#"src="/assets/images/shot.png""#), "{out}");
+        assert!(!out.contains(r#"src="assets/images/shot.png""#), "{out}");
+        assert!(
+            out.contains("https://ex.com/assets/images/shot.png"),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"srcset="/assets/images/a.png 1x, /assets/images/b.png 2x""#),
+            "{out}"
+        );
+        assert!(out.contains("url('/assets/images/shot.png')"), "{out}");
     }
 
     #[test]
