@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 enum OpenSiteAction {
     Open(PathBuf),
     Create(PathBuf),
+    /// The row is the prompt. The path is whatever the user types.
+    TypePath,
+    Explore,
 }
 
 impl App {
@@ -197,8 +200,20 @@ impl App {
                     return Some(ModalResult::Continue);
                 };
                 let result = match action {
+                    OpenSiteAction::TypePath => {
+                        self.push_toast(ToastLevel::Info, "Type a path to site.json.");
+                        self.modal = Some(Modal::OpenSite { query, selected });
+                        return Some(ModalResult::Continue);
+                    }
                     OpenSiteAction::Open(path) => self.open_existing_or_dir(path),
                     OpenSiteAction::Create(path) => self.create_and_open_site(path.clone()),
+                    OpenSiteAction::Explore => {
+                        let session = dd_siteforge_core::session::session_file();
+                        match dd_siteforge_core::scaffold::ensure_sample_site(&session, None) {
+                            Ok(path) => self.load_site_into_app(path),
+                            Err(err) => Err(err),
+                        }
+                    }
                 };
                 match result {
                     Ok(()) => Some(ModalResult::CloseSuccess),
@@ -250,6 +265,20 @@ pub(in crate::tui) fn region_from_name(name: &str) -> SelectedRegion {
 fn open_site_choices(query: &str) -> Vec<(String, OpenSiteAction)> {
     let mut items = Vec::new();
     let q = query.trim();
+    let needle = q.to_ascii_lowercase();
+    let show = |label: &str| needle.is_empty() || label.to_ascii_lowercase().contains(&needle);
+    if !Path::new("site.json").exists() && show("Create a website") {
+        items.push((
+            "Create a website".into(),
+            OpenSiteAction::Create(PathBuf::from("site.json")),
+        ));
+    }
+    if show("Open an existing website") {
+        items.push(("Open an existing website".into(), OpenSiteAction::TypePath));
+    }
+    if show("Explore a sample website") {
+        items.push(("Explore a sample website".into(), OpenSiteAction::Explore));
+    }
     if !q.is_empty() {
         let path = PathBuf::from(q);
         if path.is_file() || (path.is_dir() && path.join("site.json").is_file()) {
@@ -261,7 +290,7 @@ fn open_site_choices(query: &str) -> Vec<(String, OpenSiteAction)> {
                 path.join("site.json")
             };
             items.push((
-                format!("Create starter at {}", create_path.display()),
+                format!("Create a website at {}", create_path.display()),
                 OpenSiteAction::Create(create_path),
             ));
             items.push((format!("Open {}", q), OpenSiteAction::Open(path)));
@@ -269,20 +298,10 @@ fn open_site_choices(query: &str) -> Vec<(String, OpenSiteAction)> {
     }
     let recents = dd_siteforge_core::session::load().existing_recents();
     for recent in recents {
-        let display = recent.path.display().to_string();
+        let display = recent.summary();
         if q.is_empty() || fuzzy_score(q, &display).is_some() {
             items.push((display, OpenSiteAction::Open(recent.path)));
         }
-    }
-    if !Path::new("site.json").exists()
-        && (q.is_empty()
-            || fuzzy_score(q, "site.json").is_some()
-            || fuzzy_score(q, "create").is_some())
-    {
-        items.push((
-            "Create starter site.json here".into(),
-            OpenSiteAction::Create(PathBuf::from("site.json")),
-        ));
     }
     items
 }

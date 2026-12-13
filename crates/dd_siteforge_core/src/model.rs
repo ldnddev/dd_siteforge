@@ -1968,6 +1968,129 @@ impl Site {
             }],
         }
     }
+
+    /// A small business site: home, services, and contact. Reuses the starter
+    /// images so an empty seeded folder validates and exports.
+    pub fn business() -> Self {
+        let mut site = Self::starter();
+        site.id = "site-business".to_string();
+        site.name = "Harbor Studio".to_string();
+        let home = &mut site.pages[0];
+        home.head.meta_description =
+            Some("Harbor Studio builds brand, web, and print for local businesses.".to_string());
+        if let PageNode::Hero(hero) = &mut home.nodes[0] {
+            hero.parent_title = "Work that holds up".to_string();
+            hero.parent_subtitle = "Brand, web, and print for local businesses".to_string();
+            hero.parent_copy =
+                Some("A small studio site you can edit, preview, and export today.".to_string());
+            hero.aria_label = Some("Studio introduction".to_string());
+            hero.links = vec![
+                DdLink {
+                    url: "/services.html".to_string(),
+                    label: "See services".to_string(),
+                    target: CardLinkTarget::SelfTarget,
+                    style: ButtonStyle::Primary,
+                },
+                DdLink {
+                    url: "#contact".to_string(),
+                    label: "Start a project".to_string(),
+                    target: CardLinkTarget::SelfTarget,
+                    style: ButtonStyle::Ghost,
+                },
+            ];
+        }
+        if let PageNode::Section(section) = &mut home.nodes[1] {
+            section.id = "home-work".to_string();
+            section.section_title = Some("What we do".to_string());
+            section.aria_label = Some("Services".to_string());
+            if let Some(column) = section.columns.first_mut() {
+                column.id = "home-work-column-1".to_string();
+                column
+                    .components
+                    .push(SectionComponent::RichText(DdRichText {
+                        parent_class: None,
+                        sal: SalAnimation::NoAnimation,
+                        sal_duration: None,
+                        sal_delay: None,
+                        parent_copy: "Identity, websites, and print for shops and practices."
+                            .to_string(),
+                    }));
+                column
+                    .components
+                    .push(SectionComponent::Cta(Self::business_cta()));
+            }
+        }
+        site.pages.push(Self::business_page(
+            "page-services",
+            "services",
+            "Services",
+            "Three ways to work together",
+            "Identity, a website, or a printed piece. Each engagement starts with a short brief.",
+        ));
+        site.pages.push(Self::business_page(
+            "page-contact",
+            "contact",
+            "Contact",
+            "Start a project",
+            "Write with a short brief. We reply within two business days.",
+        ));
+        site
+    }
+
+    fn business_cta() -> DdCta {
+        DdCta {
+            parent_class: CtaClass::TopLeft,
+            parent_image_url: "assets/images/hero.jpg".to_string(),
+            parent_image_alt: "Studio desk".to_string(),
+            sal: SalAnimation::NoAnimation,
+            sal_duration: None,
+            sal_delay: None,
+            parent_title: "Start a project".to_string(),
+            parent_subtitle: "Tell us what you need".to_string(),
+            parent_copy: "We reply within two business days.".to_string(),
+            links: vec![DdLink {
+                url: "/contact.html".to_string(),
+                label: "Contact".to_string(),
+                target: CardLinkTarget::SelfTarget,
+                style: ButtonStyle::Primary,
+            }],
+            parent_link_url: None,
+            parent_link_target: None,
+            parent_link_label: None,
+        }
+    }
+
+    fn business_page(id: &str, slug: &str, title: &str, hero_title: &str, copy: &str) -> Page {
+        let mut page = Page::from_template(title, PageTemplate::HeroPlusSection);
+        page.id = id.to_string();
+        page.slug = slug.to_string();
+        page.head.meta_description = Some(copy.to_string());
+        if let PageNode::Hero(hero) = &mut page.nodes[0] {
+            hero.parent_title = hero_title.to_string();
+            hero.parent_subtitle = title.to_string();
+            hero.parent_copy = Some(copy.to_string());
+            hero.parent_image_url = "assets/images/hero.jpg".to_string();
+            hero.parent_image_alt = Some("Harbor Studio".to_string());
+            hero.aria_label = Some(title.to_string());
+        }
+        if let PageNode::Section(section) = &mut page.nodes[1] {
+            section.id = format!("{slug}-section");
+            section.section_title = Some(title.to_string());
+            if let Some(column) = section.columns.first_mut() {
+                column.id = format!("{slug}-section-column-1");
+                column
+                    .components
+                    .push(SectionComponent::RichText(DdRichText {
+                        parent_class: None,
+                        sal: SalAnimation::NoAnimation,
+                        sal_duration: None,
+                        sal_delay: None,
+                        parent_copy: copy.to_string(),
+                    }));
+            }
+        }
+        page
+    }
 }
 
 /// Longest existing slug prefix of `pages[idx]`.

@@ -32,7 +32,7 @@ use crate::commands::{self, CommandId, KeyHit, Motion, Scope, Verb};
 use crate::document::{self, Document, SaveKind, SavePhase};
 use crate::find_site::{self, FindTarget};
 use crate::keys::{self, show_inspector_tooltip, show_sidebar_tooltip};
-use crate::new_site::{self, CreatedSite};
+use crate::new_site::{self, CreatedSite, SiteStarter};
 use crate::overlays::{self, LiveNotice, Notice, StickyAction, StickyKind};
 use crate::paint::{self, token};
 use crate::present::{
@@ -207,7 +207,9 @@ struct PendingExport {
 struct NewSiteForm {
     open: bool,
     folder: String,
+    /// Public site name. The folder name is the project slug.
     project: String,
+    template: SiteStarter,
     error: Option<String>,
     field: u8,
 }
@@ -406,6 +408,7 @@ impl Shell {
                 open: false,
                 folder: String::new(),
                 project: String::new(),
+                template: SiteStarter::Blank,
                 error: None,
                 field: 0,
             },
@@ -921,7 +924,7 @@ impl Shell {
         }
         match self.screen {
             Screen::Welcome => {
-                lines.push("Open site".to_string());
+                lines.push("Welcome".to_string());
                 lines.push("dd_siteforge".to_string());
                 for row in self.welcome_items() {
                     lines.push(row.label);
@@ -1153,16 +1156,15 @@ impl Shell {
             lines.push("New site".to_string());
             lines.push("Ctrl Shift N".to_string());
             lines.push(format!("Folder {}", self.new_site.folder));
-            lines.push(format!("Project {}", self.new_site.project));
+            lines.push(format!("Site name {}", self.new_site.project));
             lines.push(format!("new-site-field:{}", self.new_site.field));
             lines.push(format!("Slug: {}", self.slug_preview()));
+            lines.push(format!("Template: {}", self.new_site.template.label()));
             lines.push(
                 "Creates site.json and the starter kit (Gruntfile.js, package.json, .lando.yml, .ddev/config.yaml, source/, templates)."
                     .to_string(),
             );
-            lines.push(
-                "The site name starts as “My Site”. Change it in Site settings › Name.".to_string(),
-            );
+            lines.push("The site name is public. The folder name is the project slug.".to_string());
             lines.push("Cancel".to_string());
             lines.push("Create".to_string());
             if let Some(err) = &self.new_site.error {
@@ -1181,7 +1183,7 @@ impl Shell {
         if self.switcher {
             lines.push("Recent sites".to_string());
             for recent in self.recents() {
-                lines.push(recent.display().to_string());
+                lines.push(recent.summary());
             }
             lines.push("Open…".to_string());
             lines.push("New site…".to_string());
@@ -1498,6 +1500,7 @@ impl Shell {
             }
             "backspace" => self.backspace_new_site(),
             "tab" => self.new_site.field = 1 - self.new_site.field.min(1),
+            "left" | "right" => self.cycle_site_template(),
             other => {
                 if let Some(ch) = typed_char(other) {
                     self.type_new_site(&ch.to_string());
@@ -1514,7 +1517,10 @@ impl Shell {
             "down" | "j" if self.switcher_index + 1 < count => self.switcher_index += 1,
             "enter" => {
                 let recents = self.recents();
-                if let Some(path) = recents.get(self.switcher_index).cloned() {
+                if let Some(path) = recents
+                    .get(self.switcher_index)
+                    .map(|recent| recent.path.clone())
+                {
                     self.switcher = false;
                     self.open_site(&path);
                 }
@@ -1567,6 +1573,16 @@ impl Shell {
             }
             WelcomeAction::CreateHere => {
                 self.open_new_site(Some(self.cwd.display().to_string()));
+            }
+            WelcomeAction::OpenExisting => {
+                self.request_choose_file();
+            }
+            WelcomeAction::ExploreSample => {
+                let overlay = self.overlay.as_deref().filter(|path| path.is_dir());
+                match dd_siteforge_core::scaffold::ensure_sample_site(&self.session_path, overlay) {
+                    Ok(path) => self.open_site(&path),
+                    Err(err) => self.toast(err),
+                }
             }
         }
     }
@@ -1727,6 +1743,7 @@ impl Shell {
         self.new_site.open = true;
         self.new_site.error = None;
         self.new_site.field = 0;
+        self.new_site.template = SiteStarter::Blank;
         if let Some(folder) = folder {
             self.new_site.folder = folder;
         }
@@ -1752,6 +1769,7 @@ impl Shell {
         match new_site::create_new_site(
             &folder,
             &self.new_site.project,
+            self.new_site.template,
             &self.session_path,
             self.overlay.as_deref(),
         ) {
@@ -1801,7 +1819,16 @@ impl Shell {
         } else {
             self.new_site.folder.trim().to_string()
         });
-        new_site::project_slug(&folder, &self.new_site.project)
+        new_site::project_slug(&folder)
+    }
+
+    fn cycle_site_template(&mut self) {
+        self.new_site.template = self.new_site.template.cycle();
+    }
+
+    #[cfg(test)]
+    pub fn use_business_template(&mut self) {
+        self.new_site.template = SiteStarter::Business;
     }
 
     fn type_new_site(&mut self, text: &str) {
@@ -3163,12 +3190,8 @@ impl Shell {
         )
     }
 
-    fn recents(&self) -> Vec<PathBuf> {
-        session::load_from(&self.session_path)
-            .existing_recents()
-            .into_iter()
-            .map(|recent| recent.path)
-            .collect()
+    fn recents(&self) -> Vec<session::RecentSite> {
+        session::load_from(&self.session_path).existing_recents()
     }
 
     fn draft_issue(&self, target: &Target) -> bool {
@@ -6758,6 +6781,7 @@ impl Render for Shell {
         let export_failure = self.export_failure.clone();
         let folder_value = self.new_site.folder.clone();
         let project_value = self.new_site.project.clone();
+        let site_template = self.new_site.template.label().to_string();
         let new_site_field = self.new_site.field;
         let slug = if new_site_open {
             self.slug_preview()
@@ -7051,6 +7075,7 @@ impl Render for Shell {
                         cx,
                         &folder_value,
                         &project_value,
+                        &site_template,
                         new_site_field,
                         &slug,
                         new_site_error.as_deref(),
@@ -8506,7 +8531,7 @@ fn welcome_card(
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(div().text_size(px(16.0)).child("Open site"))
+            .child(div().text_size(px(16.0)).child("Welcome"))
             .child(div().text_color(secondary).child("dd_siteforge"))
             .child(div().text_color(placeholder).child("Type a path"))
             .children(rows.iter().enumerate().map(|(index, row)| {
@@ -8523,6 +8548,9 @@ fn welcome_card(
                     .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
                         shell.welcome_index = index;
                         shell.activate_welcome();
+                        if shell.awaiting_choose {
+                            shell.portal_choose(cx);
+                        }
                         cx.notify();
                     }))
             }))
@@ -11100,6 +11128,7 @@ fn new_site_sheet(
     cx: &mut Context<Shell>,
     folder: &str,
     project: &str,
+    template: &str,
     field: u8,
     slug: &str,
     error: Option<&str>,
@@ -11162,9 +11191,9 @@ fn new_site_sheet(
                 )
                 .child(new_site_field_box(
                     cx,
-                    "new-site-project",
-                    "new-site-project",
-                    "Project name",
+                    "new-site-name",
+                    "new-site-name",
+                    "Site name",
                     project,
                     field == 1,
                     1,
@@ -11175,11 +11204,19 @@ fn new_site_sheet(
                     placeholder,
                 ))
                 .child(div().text_color(secondary).child(format!("Slug: {slug}")))
+                .child(
+                    Button::new("site-template")
+                        .label(format!("Template: {template}"))
+                        .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                            shell.cycle_site_template();
+                            cx.notify();
+                        })),
+                )
                 .child(div().text_color(secondary).child(
                     "Creates site.json and the starter kit (Gruntfile.js, package.json, .lando.yml, .ddev/config.yaml, source/, templates).",
                 ))
                 .child(div().text_color(secondary).child(
-                    "The site name starts as “My Site”. Change it in Site settings › Name.",
+                    "The site name is public. The folder name is the project slug. Left or Right changes the template.",
                 ))
                 .when(error.is_some(), |col| col.child(div().child(error.unwrap_or("").to_string())))
                 .when(error.is_some_and(|err| err.contains("already exists")), |col| {
@@ -11266,7 +11303,7 @@ fn template_sheet(
 
 fn switcher_menu(
     cx: &mut Context<Shell>,
-    recents: &[PathBuf],
+    recents: &[session::RecentSite],
     panel: gpui::Hsla,
     border: gpui::Hsla,
     secondary: gpui::Hsla,
@@ -11282,8 +11319,8 @@ fn switcher_menu(
         .border_color(border)
         .rounded(px(6.0))
         .child(div().text_color(secondary).child("Recent sites"))
-        .children(recents.iter().enumerate().map(|(index, path)| {
-            let label = path.display().to_string();
+        .children(recents.iter().enumerate().map(|(index, recent)| {
+            let label = recent.summary();
             div()
                 .id(("recent", index))
                 .px(px(8.0))
@@ -11291,7 +11328,7 @@ fn switcher_menu(
                 .child(label)
                 .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
                     shell.switcher = false;
-                    let path = shell.recents().get(index).cloned();
+                    let path = shell.recents().get(index).map(|recent| recent.path.clone());
                     if let Some(path) = path {
                         shell.open_site(&path);
                     }

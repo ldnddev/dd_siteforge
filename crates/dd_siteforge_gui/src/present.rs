@@ -275,6 +275,8 @@ pub enum WelcomeAction {
     Open(PathBuf),
     CreateAt(PathBuf),
     CreateHere,
+    OpenExisting,
+    ExploreSample,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1515,9 +1517,18 @@ pub fn outline_caption(site: &Site, region: &SideTarget, page_index: usize) -> (
     }
 }
 
-pub fn welcome_rows(session: &Session, query: &str, cwd: &Path) -> Vec<WelcomeRow> {
+pub fn welcome_rows(session: &Session, query: &str, _cwd: &Path) -> Vec<WelcomeRow> {
     let mut rows = Vec::new();
     let q = query.trim();
+    let needle = q.to_ascii_lowercase();
+    for (label, action) in start_actions() {
+        if needle.is_empty() || label.to_ascii_lowercase().contains(&needle) {
+            rows.push(WelcomeRow {
+                label: label.to_string(),
+                action,
+            });
+        }
+    }
     if !q.is_empty() {
         let open_path = open_candidate(Path::new(q));
         let exists = open_path.is_file();
@@ -1528,7 +1539,7 @@ pub fn welcome_rows(session: &Session, query: &str, cwd: &Path) -> Vec<WelcomeRo
             });
         } else {
             rows.push(WelcomeRow {
-                label: format!("Create starter at {}", create_candidate(q).display()),
+                label: format!("Create a website at {}", create_candidate(q).display()),
                 action: WelcomeAction::CreateAt(create_candidate(q)),
             });
             rows.push(WelcomeRow {
@@ -1537,27 +1548,31 @@ pub fn welcome_rows(session: &Session, query: &str, cwd: &Path) -> Vec<WelcomeRo
             });
         }
     }
-    let needle = q.to_ascii_lowercase();
     for recent in session.existing_recents() {
-        let shown = recent.path.display().to_string();
-        if needle.is_empty() || shown.to_ascii_lowercase().contains(&needle) {
+        let shown = recent.summary();
+        let hay = format!(
+            "{} {} {}",
+            recent.name,
+            recent.path.display(),
+            recent.opened_at
+        )
+        .to_ascii_lowercase();
+        if needle.is_empty() || hay.contains(&needle) {
             rows.push(WelcomeRow {
                 label: shown,
                 action: WelcomeAction::Open(recent.path),
             });
         }
     }
-    let here = cwd.join("site.json");
-    let query_ok = q.is_empty()
-        || "site.json".contains(&needle)
-        || "create starter site.json here".contains(&needle);
-    if query_ok && !here.is_file() {
-        rows.push(WelcomeRow {
-            label: "Create starter site.json here".to_string(),
-            action: WelcomeAction::CreateHere,
-        });
-    }
     rows
+}
+
+fn start_actions() -> [(&'static str, WelcomeAction); 3] {
+    [
+        ("Create a website", WelcomeAction::CreateHere),
+        ("Open an existing website", WelcomeAction::OpenExisting),
+        ("Explore a sample website", WelcomeAction::ExploreSample),
+    ]
 }
 
 fn open_candidate(path: &Path) -> PathBuf {

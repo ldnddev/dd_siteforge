@@ -75,27 +75,20 @@ fn welcome_lists_recents_from_session_json(cx: &mut TestAppContext) {
     let drop_missing = dir.path().join("missing.json");
     save_site(&keep, &Site::starter()).unwrap();
     let mut session = Session::default();
-    session.recents.push(RecentSite {
-        path: keep.clone(),
-        page: 0,
-        tree_row: 0,
-        region: "page".to_string(),
-    });
-    session.recents.push(RecentSite {
-        path: drop_missing,
-        page: 0,
-        tree_row: 0,
-        region: "page".to_string(),
-    });
+    session.record(&keep, 0, 0, "page");
+    session.record(&drop_missing, 0, 0, "page");
     session::save_to(&dir.path().join("session.json"), &session).unwrap();
     let shell = mount(cx, opts(dir.path(), None));
     shell.update(cx, |shell, _| {
         let text = shell.visible_text();
         assert!(text.contains("screen:welcome"), "{text}");
-        assert!(text.contains("Open site"));
+        assert!(text.contains("Welcome"));
+        assert!(text.contains("Create a website"));
+        assert!(text.contains("Open an existing website"));
+        assert!(text.contains("Explore a sample website"));
+        assert!(text.contains("My Site · "), "{text}");
         assert!(text.contains(&keep.display().to_string()), "{text}");
         assert!(!text.contains("missing.json"), "{text}");
-        assert!(text.contains("Create starter site.json here"));
         assert!(text.contains("New site…"));
     });
     shell.update(cx, |shell, _| {
@@ -123,8 +116,9 @@ fn new_site_seeds_kit_without_copying_session_json(cx: &mut TestAppContext) {
         assert!(
             shell
                 .visible_text()
-                .contains("The site name starts as “My Site”")
+                .contains("The site name is public. The folder name is the project slug.")
         );
+        assert!(shell.visible_text().contains("Template: Starter"));
         assert!(!shell.visible_text().contains("Include starter kit"));
         shell.new_site_folder(&site_root.display().to_string());
         shell.new_site_project("My Project");
@@ -133,10 +127,15 @@ fn new_site_seeds_kit_without_copying_session_json(cx: &mut TestAppContext) {
         assert!(created.warnings.is_empty(), "{:?}", created.warnings);
     });
     let site_json = std::fs::read_to_string(site_root.join("site.json")).unwrap();
-    assert!(site_json.contains("\"name\": \"My Site\""), "{site_json}");
+    assert!(
+        site_json.contains("\"name\": \"My Project\""),
+        "{site_json}"
+    );
+    assert!(!site_json.contains("\"name\": \"My Site\""), "{site_json}");
     assert!(!site_root.join("session.json").exists());
     let package = std::fs::read_to_string(site_root.join("package.json")).unwrap();
-    assert!(package.contains("my-project"), "{package}");
+    assert!(package.contains("\"name\": \"fresh\""), "{package}");
+    assert!(!package.contains("my-project"), "{package}");
     assert!(!package.contains("secret"));
     assert!(site_root.join("Gruntfile.js").is_file());
     assert!(site_root.join("source/templates").is_dir());
@@ -169,6 +168,53 @@ fn new_site_surfaces_a_seed_error(cx: &mut TestAppContext) {
     });
     assert!(site_root.join("site.json").is_file());
     assert!(!site_root.join("session.json").exists());
+}
+
+#[gpui::test]
+fn new_site_business_template_keeps_its_name_when_the_field_is_blank(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("overlay")).unwrap();
+    let shell = mount(cx, opts(dir.path(), None));
+    let site_root = dir.path().join("harbor-job");
+    shell.update(cx, |shell, _| {
+        shell.open_new_site(Some(site_root.display().to_string()));
+        shell.use_business_template();
+        let created = shell.submit_new_site().expect("create");
+        assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+        let text = shell.visible_text();
+        assert!(text.contains("title:Harbor Studio"), "{text}");
+        assert!(text.contains("Work that holds up"), "{text}");
+    });
+    let site_json = std::fs::read_to_string(site_root.join("site.json")).unwrap();
+    assert!(
+        site_json.contains("\"name\": \"Harbor Studio\""),
+        "{site_json}"
+    );
+    let package = std::fs::read_to_string(site_root.join("package.json")).unwrap();
+    assert!(package.contains("\"name\": \"harbor-job\""), "{package}");
+}
+
+#[gpui::test]
+fn welcome_explore_opens_a_named_sample(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = mount(cx, opts(dir.path(), None));
+    shell.update(cx, |shell, _| {
+        shell.handle_key("down");
+        shell.handle_key("down");
+        shell.handle_key("enter");
+        let text = shell.visible_text();
+        assert!(text.contains("screen:editor"), "{text}");
+        assert!(text.contains("title:Harbor Studio"), "{text}");
+        assert!(text.contains("Work that holds up"), "{text}");
+        assert!(!text.contains("title:My Site"), "{text}");
+    });
+    let sample = dir.path().join("samples/harbor/site.json");
+    assert!(sample.is_file(), "{}", sample.display());
+    let site_json = std::fs::read_to_string(&sample).unwrap();
+    assert!(
+        site_json.contains("\"name\": \"Harbor Studio\""),
+        "{site_json}"
+    );
 }
 
 #[gpui::test]
@@ -1438,6 +1484,8 @@ fn opening_a_child_page_expands_only_its_ancestors(cx: &mut TestAppContext) {
                 page: hello,
                 tree_row: 0,
                 region: "page".to_string(),
+                name: "My Site".to_string(),
+                opened_at: String::new(),
             }],
         },
     )
@@ -2027,9 +2075,9 @@ fn overlay_clicks_insert_rename_shrink_markdown_and_name_the_project(cx: &mut Te
     });
     redraw(&mut visual);
     let folder = visual.debug_bounds("new-site-folder").expect("folder");
-    let project = visual.debug_bounds("new-site-project").expect("project");
+    let project = visual.debug_bounds("new-site-name").expect("site name");
     assert!(folder.origin.y < project.origin.y);
-    click_selector(&mut visual, "new-site-project");
+    click_selector(&mut visual, "new-site-name");
     with_shell(handle, &mut visual, |shell| {
         shell.handle_key("a");
         shell.handle_key("c");
@@ -2037,7 +2085,10 @@ fn overlay_clicks_insert_rename_shrink_markdown_and_name_the_project(cx: &mut Te
         shell.handle_key("e");
         let text = shell.visible_text();
         assert!(text.contains("new-site-field:1"), "{text}");
-        assert!(text.contains("Project acme"), "{text}");
+        assert!(text.contains("Site name acme"), "{text}");
+        assert!(text.contains("Template: Starter"), "{text}");
+        shell.handle_key("right");
+        assert!(shell.visible_text().contains("Template: Business"));
     });
 }
 

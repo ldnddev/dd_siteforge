@@ -93,6 +93,44 @@ pub fn slugify_project_name(raw: &str) -> String {
     }
 }
 
+/// `samples/harbor/site.json` beside the session file.
+pub fn sample_site_path(session_file: &Path) -> PathBuf {
+    session_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("samples")
+        .join("harbor")
+        .join("site.json")
+}
+
+/// Create the Harbor Studio sample once, then return its `site.json`.
+/// A second call opens the same folder. A missing overlay directory is ignored.
+pub fn ensure_sample_site(session_file: &Path, overlay: Option<&Path>) -> Result<PathBuf, String> {
+    let path = sample_site_path(session_file);
+    if path.is_file() {
+        return Ok(path);
+    }
+    let root = path
+        .parent()
+        .ok_or_else(|| "sample site has no folder".to_string())?;
+    fs::create_dir_all(root).map_err(|err| err.to_string())?;
+    let site = crate::model::Site::business();
+    crate::storage::save_site(&path, &site)
+        .map_err(|_| format!("could not write sample site to '{}'", path.display()))?;
+    let slug = slugify_project_name(&dir_hint(root));
+    let overlay = overlay.filter(|dir| dir.is_dir());
+    let _ = seed_scaffold(
+        root,
+        SeedOpts {
+            force: false,
+            project_name: Some(slug.as_str()),
+            overlay,
+        },
+    );
+    let _ = crate::templates::seed_templates(root, false, None);
+    Ok(path)
+}
+
 pub fn dir_hint(root: &Path) -> String {
     root.canonicalize()
         .ok()
@@ -447,6 +485,46 @@ mod tests {
         let html = fs::read_to_string(out.join("index.html")).unwrap();
         assert!(html.contains("Build with dd-framework"), "{html}");
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn business_starter_validates_and_exports_without_extra_files() {
+        let root = tmp("business");
+        let report = seed(&root, Some("harbor"), None, false);
+        assert!(report.written.iter().any(|p| p == "source/images/hero.jpg"));
+        let mut site = crate::model::Site::business();
+        site.export_dir = Some("web".into());
+        let errors = crate::validate::validate_site_with_root(&site, Some(&root));
+        assert!(errors.is_empty(), "{errors:?}");
+        let out = root.join("web");
+        crate::export::export_site(&site, &out, Some(&root)).unwrap();
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("Harbor Studio"), "{html}");
+        assert!(html.contains("Work that holds up"), "{html}");
+        assert!(out.join("services.html").is_file());
+        assert!(out.join("contact.html").is_file());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn ensure_sample_site_writes_once_beside_the_session_file() {
+        let dir = tmp("sample");
+        let session = dir.join("session.json");
+        let overlay = dir.join("missing-overlay");
+        let first = ensure_sample_site(&session, Some(&overlay)).unwrap();
+        assert!(first.ends_with("samples/harbor/site.json"));
+        let site: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&first).unwrap()).unwrap();
+        assert_eq!(site["name"], "Harbor Studio");
+        assert!(dir.join("samples/harbor/source/images/hero.jpg").is_file());
+        let pkg: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("samples/harbor/package.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pkg["name"], "harbor");
+        let second = ensure_sample_site(&session, None).unwrap();
+        assert_eq!(first, second);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

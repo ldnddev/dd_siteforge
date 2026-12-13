@@ -1,8 +1,8 @@
-//! New site sheet. Same writes as the TUI picker: folder, starter `site.json`,
+//! New site sheet. Same writes as the TUI picker: folder, `site.json`,
 //! kit files only, then templates.
 //!
-//! Jared, Nov 16 (J8, J9): the site name stays "My Site". The sheet writes the
-//! kit slug only and always seeds the kit.
+//! The public site name is `Site.name`. The folder name is the project slug.
+//! A blank name keeps the template's own name, so a folder alone is enough.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,31 @@ use dd_siteforge_core::scaffold::{self, SeedOpts};
 use dd_siteforge_core::session;
 use dd_siteforge_core::storage::save_site;
 use dd_siteforge_core::templates;
+
+/// Which site document to write. Blank is `Site::starter()`. Business is the
+/// one extra starter in this pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SiteStarter {
+    #[default]
+    Blank,
+    Business,
+}
+
+impl SiteStarter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blank => "Starter",
+            Self::Business => "Business",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Blank => Self::Business,
+            Self::Business => Self::Blank,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct CreatedSite {
@@ -23,7 +48,8 @@ pub struct CreatedSite {
 /// uses `overlay_if_present()`. Kit paths are copied; `session.json` is not.
 pub fn create_new_site(
     folder: &Path,
-    project_name: &str,
+    site_name: &str,
+    starter: SiteStarter,
     session_path: &Path,
     overlay: Option<&Path>,
 ) -> Result<CreatedSite, String> {
@@ -37,11 +63,18 @@ pub fn create_new_site(
     }
     std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
 
-    let site = Site::starter();
+    let mut site = match starter {
+        SiteStarter::Blank => Site::starter(),
+        SiteStarter::Business => Site::business(),
+    };
+    let name = site_name.trim();
+    if !name.is_empty() {
+        site.name = name.to_string();
+    }
     save_site(&site_path, &site)
         .map_err(|_| format!("could not write starter site to '{}'", site_path.display()))?;
 
-    let slug = project_slug(&root, project_name);
+    let slug = project_slug(&root);
     let overlay_buf = match overlay {
         Some(path) => Some(path.to_path_buf()),
         None => scaffold::overlay_if_present(),
@@ -85,13 +118,9 @@ pub fn create_new_site(
     })
 }
 
-pub fn project_slug(folder: &Path, project_name: &str) -> String {
-    let raw = if project_name.trim().is_empty() {
-        scaffold::dir_hint(folder)
-    } else {
-        project_name.trim().to_string()
-    };
-    scaffold::slugify_project_name(&raw)
+/// Slug from the folder name only. The public site name is not the slug.
+pub fn project_slug(folder: &Path) -> String {
+    scaffold::slugify_project_name(&scaffold::dir_hint(&site_root(folder)))
 }
 
 fn site_root(folder: &Path) -> PathBuf {
