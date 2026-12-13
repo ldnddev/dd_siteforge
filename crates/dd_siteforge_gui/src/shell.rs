@@ -1369,9 +1369,6 @@ impl Shell {
                 self.template_index += 1
             }
             "g" if self.settings.vim_keys => self.template_index = 0,
-            "shift-g" if self.settings.vim_keys => {
-                self.template_index = TEMPLATES.len().saturating_sub(1)
-            }
             "enter" => self.commit_template(),
             _ => {}
         }
@@ -1385,8 +1382,11 @@ impl Shell {
             }
             "backspace" => self.backspace_new_site(),
             "tab" => self.new_site.field = 1 - self.new_site.field.min(1),
-            other if is_text(other) => self.type_new_site(other),
-            _ => {}
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    self.type_new_site(&ch.to_string());
+                }
+            }
         }
     }
 
@@ -2476,13 +2476,14 @@ impl Shell {
                     sheet.error = None;
                 }
             }
-            other if is_text(other) => {
-                if let Some(sheet) = self.path_sheet.as_mut() {
-                    sheet.path.push_str(other);
-                    sheet.error = None;
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    if let Some(sheet) = self.path_sheet.as_mut() {
+                        sheet.path.push(ch);
+                        sheet.error = None;
+                    }
                 }
             }
-            _ => {}
         }
     }
 
@@ -3452,12 +3453,13 @@ impl Shell {
                         text.pop();
                     }
                 }
-                other if is_text(other) => {
-                    if let Some(text) = self.rename.as_mut() {
-                        text.push_str(other);
+                other => {
+                    if let Some(ch) = typed_char(other) {
+                        if let Some(text) = self.rename.as_mut() {
+                            text.push(ch);
+                        }
                     }
                 }
-                _ => {}
             }
             return true;
         }
@@ -3500,14 +3502,6 @@ impl Shell {
             }
             "backspace" if self.zone == Zone::Outline => {
                 self.delete_selection();
-                true
-            }
-            "shift-j" if self.settings.vim_keys && self.zone == Zone::Outline => {
-                self.move_selection(1);
-                true
-            }
-            "shift-k" if self.settings.vim_keys && self.zone == Zone::Outline => {
-                self.move_selection(-1);
                 true
             }
             "enter" if self.zone == Zone::Outline => {
@@ -3602,26 +3596,6 @@ impl Shell {
             }
             "end" if self.focused_text_field() => {
                 let _ = self.edit.move_caret(isize::MAX);
-                true
-            }
-            "shift-a" if self.settings.vim_keys && !self.focused_text_field() => {
-                let change = self.edit.add_item();
-                self.toast_sub(change);
-                true
-            }
-            "shift-x" if self.settings.vim_keys && !self.focused_text_field() => {
-                let change = self.edit.remove_item();
-                self.toast_sub(change);
-                true
-            }
-            "shift-j" if self.settings.vim_keys && !self.focused_text_field() => {
-                let change = self.edit.move_item(true);
-                self.toast_sub(change);
-                true
-            }
-            "shift-k" if self.settings.vim_keys && !self.focused_text_field() => {
-                let change = self.edit.move_item(false);
-                self.toast_sub(change);
                 true
             }
             "enter" => {
@@ -4067,19 +4041,17 @@ impl Shell {
                 self.insert_index += 1
             }
             "g" if self.settings.vim_keys => self.insert_index = 0,
-            "shift-g" if self.settings.vim_keys => {
-                self.insert_index = kinds.len().saturating_sub(1)
-            }
             "enter" => self.commit_insert(&kinds),
             "backspace" => {
                 self.insert_query.pop();
                 self.insert_index = 0;
             }
-            other if is_text(other) => {
-                self.insert_query.push_str(other);
-                self.insert_index = 0;
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    self.insert_query.push(ch);
+                    self.insert_index = 0;
+                }
             }
-            _ => {}
         }
     }
 
@@ -4992,18 +4964,14 @@ impl Shell {
                     palette.selected = 0;
                 }
             }
-            "shift-g" if vim => {
-                if let Some(palette) = &mut self.palette {
-                    palette.selected = len.saturating_sub(1);
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    if let Some(palette) = &mut self.palette {
+                        palette.query.push(ch);
+                        palette.selected = 0;
+                    }
                 }
             }
-            other if is_text(other) => {
-                if let Some(palette) = &mut self.palette {
-                    palette.query.push_str(other);
-                    palette.selected = 0;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -5056,18 +5024,14 @@ impl Shell {
                     find.selected = 0;
                 }
             }
-            "shift-g" if vim => {
-                if let Some(find) = &mut self.find {
-                    find.selected = len.saturating_sub(1);
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    if let Some(find) = &mut self.find {
+                        find.query.push(ch);
+                        find.selected = 0;
+                    }
                 }
             }
-            other if is_text(other) => {
-                if let Some(find) = &mut self.find {
-                    find.query.push_str(other);
-                    find.selected = 0;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -5377,7 +5341,6 @@ impl Shell {
                 "k" if vim => self.move_theme(-1),
                 "j" if vim => self.move_theme(1),
                 "g" if vim => self.move_theme_edge(true),
-                "shift-g" if vim => self.move_theme_edge(false),
                 _ => {}
             }
             return;
@@ -5393,7 +5356,6 @@ impl Shell {
                 "k" if vim => self.settings_row = self.settings_row.saturating_sub(1),
                 "j" if vim => self.settings_row = (self.settings_row + 1).min(last),
                 "g" if vim => self.settings_row = 0,
-                "shift-g" if vim => self.settings_row = last,
                 "enter" => self.activate_window_row(),
                 _ => {}
             }
@@ -5423,11 +5385,12 @@ impl Shell {
                     self.settings_row = (self.settings_row + 1).min(count - 1);
                 }
             }
-            other if other.chars().count() == 1 && !other.chars().any(|ch| ch.is_control()) => {
-                self.settings_query.push_str(other);
-                self.settings_row = 0;
+            other => {
+                if let Some(ch) = typed_char(other) {
+                    self.settings_query.push(ch);
+                    self.settings_row = 0;
+                }
             }
-            _ => {}
         }
     }
 
@@ -5612,31 +5575,35 @@ impl Shell {
         let shift = key.starts_with("shift-");
         let bare = key.strip_prefix("shift-").unwrap_or(key);
         let vim = self.settings.vim_keys;
-        let editor_key = match bare {
-            "escape" => Some(ldnddev_theme::EditorKey::Esc),
-            "enter" => Some(ldnddev_theme::EditorKey::Enter),
-            "backspace" => Some(ldnddev_theme::EditorKey::Backspace),
-            "delete" => Some(ldnddev_theme::EditorKey::Delete),
-            "home" => Some(ldnddev_theme::EditorKey::Home),
-            "end" => Some(ldnddev_theme::EditorKey::End),
-            "tab" => Some(ldnddev_theme::EditorKey::Tab),
-            "up" => Some(ldnddev_theme::EditorKey::Up),
-            "down" => Some(ldnddev_theme::EditorKey::Down),
-            "left" => Some(ldnddev_theme::EditorKey::Left),
-            "right" => Some(ldnddev_theme::EditorKey::Right),
-            "h" => Some(ldnddev_theme::EditorKey::Char('h')),
-            "l" => Some(ldnddev_theme::EditorKey::Char('l')),
-            "j" if vim => Some(ldnddev_theme::EditorKey::Char('j')),
-            "k" if vim => Some(ldnddev_theme::EditorKey::Char('k')),
-            "s" | "y" => Some(ldnddev_theme::EditorKey::Char('s')),
-            "r" if shift => Some(ldnddev_theme::EditorKey::Char('R')),
-            "g" if shift => Some(ldnddev_theme::EditorKey::Char('G')),
-            "-" | "_" => Some(ldnddev_theme::EditorKey::Char('-')),
-            "=" | "+" => Some(ldnddev_theme::EditorKey::Char('+')),
-            "[" => Some(ldnddev_theme::EditorKey::Char('[')),
-            "]" => Some(ldnddev_theme::EditorKey::Char(']')),
-            other if is_text(other) => other.chars().next().map(ldnddev_theme::EditorKey::Char),
-            _ => None,
+        let editor_key = if let Some(ch) = typed_char(key).filter(|ch| ch.is_ascii_uppercase()) {
+            Some(ldnddev_theme::EditorKey::Char(ch))
+        } else {
+            match bare {
+                "escape" => Some(ldnddev_theme::EditorKey::Esc),
+                "enter" => Some(ldnddev_theme::EditorKey::Enter),
+                "backspace" => Some(ldnddev_theme::EditorKey::Backspace),
+                "delete" => Some(ldnddev_theme::EditorKey::Delete),
+                "home" => Some(ldnddev_theme::EditorKey::Home),
+                "end" => Some(ldnddev_theme::EditorKey::End),
+                "tab" => Some(ldnddev_theme::EditorKey::Tab),
+                "up" => Some(ldnddev_theme::EditorKey::Up),
+                "down" => Some(ldnddev_theme::EditorKey::Down),
+                "left" => Some(ldnddev_theme::EditorKey::Left),
+                "right" => Some(ldnddev_theme::EditorKey::Right),
+                "h" if !shift => Some(ldnddev_theme::EditorKey::Char('h')),
+                "l" if !shift => Some(ldnddev_theme::EditorKey::Char('l')),
+                "j" if vim && !shift => Some(ldnddev_theme::EditorKey::Char('j')),
+                "k" if vim && !shift => Some(ldnddev_theme::EditorKey::Char('k')),
+                "s" | "y" if !shift => Some(ldnddev_theme::EditorKey::Char('s')),
+                "-" | "_" => Some(ldnddev_theme::EditorKey::Char('-')),
+                "=" | "+" => Some(ldnddev_theme::EditorKey::Char('+')),
+                "[" => Some(ldnddev_theme::EditorKey::Char('[')),
+                "]" => Some(ldnddev_theme::EditorKey::Char(']')),
+                other if !shift && is_text(other) => {
+                    other.chars().next().map(ldnddev_theme::EditorKey::Char)
+                }
+                _ => None,
+            }
         };
         let Some(editor_key) = editor_key else {
             return;

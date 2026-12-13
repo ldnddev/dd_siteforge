@@ -218,6 +218,17 @@ pub static HEADLINE_FORM: EditForm = EditForm {
     ],
 };
 
+pub static OEMBED_FORM: EditForm = EditForm {
+    title: "dd-oembed",
+    fields: &[FormField {
+        id: "url",
+        label: "Video URL",
+        kind: FieldKind::Url { default: "" },
+        required: true,
+        visible_when: None,
+    }],
+};
+
 pub static RICH_TEXT_FORM: EditForm = EditForm {
     title: "dd-rich_text",
     fields: &[

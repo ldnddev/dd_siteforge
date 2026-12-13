@@ -22,6 +22,7 @@ use crate::model::{
     DataTableColumn, DataTableRow, DdAccordion, DdAlert, DdAlternating, DdBanner, DdBlockquote,
     DdCard, DdCta, DdDataTable, DdFilmstrip, DdFooter, DdHead, DdHeader, DdHeaderMenu,
     DdHeaderSearch, DdHeadline, DdHero, DdImage, DdLink, DdMilestones, DdModal, DdNavigation,
+    DdOembed,
     DdRichText, DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline, FilmstripItem,
     FilmstripType, HeadingLevel, HeroCopyPosition, HeroImageClass, HeroOverlay, Media,
     MilestonesItem, NavigationClass, NavigationItem, NavigationKind, NavigationType, PageNode,
@@ -293,6 +294,7 @@ pub fn apply_edit_form_to_component(
             SectionComponent::DataTable(t) => apply_data_table_values(t, state),
             SectionComponent::SearchResults(s) => apply_search_results_values(s, state),
             SectionComponent::Headline(h) => apply_headline_values(h, state),
+            SectionComponent::Oembed(o) => apply_oembed_values(o, state),
         },
         CursorRef::Hero(hero) => apply_hero_values(hero, state),
         CursorRef::Section(section) => apply_section_values(section, state),
@@ -348,6 +350,7 @@ pub fn component_to_form_state(component: &SectionComponent) -> Option<EditFormS
         SectionComponent::DataTable(t) => Some(data_table_to_form_state(t)),
         SectionComponent::SearchResults(s) => Some(search_results_to_form_state(s)),
         SectionComponent::Headline(h) => Some(headline_to_form_state(h)),
+        SectionComponent::Oembed(o) => Some(oembed_to_form_state(o)),
     }
 }
 
@@ -490,6 +493,17 @@ fn apply_headline_values(h: &mut DdHeadline, state: &EditFormState) -> Result<()
     h.sal = sal;
     h.sal_duration = sal_duration;
     h.sal_delay = sal_delay;
+    Ok(())
+}
+
+pub fn oembed_to_form_state(oembed: &DdOembed) -> EditFormState {
+    let mut state = EditFormState::new(&editform::OEMBED_FORM);
+    state.set("url", oembed.url.clone());
+    state
+}
+
+fn apply_oembed_values(oembed: &mut DdOembed, state: &EditFormState) -> Result<()> {
+    oembed.url = state.get("url").trim().to_string();
     Ok(())
 }
 
@@ -1907,6 +1921,55 @@ pub fn form_field_value_count(state: &EditFormState) -> usize {
         };
     }
     count
+}
+
+#[cfg(test)]
+mod oembed_form {
+    use super::{Cursor, apply_edit_form_to_component, component_to_form_state};
+    use crate::component_kind::ComponentKind;
+    use crate::model::{PageNode, SectionComponent, Site};
+
+    #[test]
+    fn saves_a_trimmed_youtube_url() {
+        let mut site = Site::starter();
+        let index = {
+            let PageNode::Section(section) = &mut site.pages[0].nodes[1] else {
+                panic!("section");
+            };
+            section.columns[0]
+                .components
+                .push(ComponentKind::Oembed.default_component());
+            section.columns[0].components.len() - 1
+        };
+        let component = match &site.pages[0].nodes[1] {
+            PageNode::Section(section) => section.columns[0].components[index].clone(),
+            _ => panic!("section"),
+        };
+        let mut state = component_to_form_state(&component).expect("oembed form");
+        assert_eq!(state.form.title, "dd-oembed");
+        state.set("url", "  https://www.youtube.com/watch?v=dQw4w9wgGcQ  ");
+        apply_edit_form_to_component(
+            &mut site,
+            &Cursor::PageComponent {
+                page: 0,
+                node: 1,
+                col: 0,
+                comp: index,
+                items: Vec::new(),
+            },
+            &state,
+        )
+        .unwrap();
+        match &site.pages[0].nodes[1] {
+            PageNode::Section(section) => match &section.columns[0].components[index] {
+                SectionComponent::Oembed(oembed) => {
+                    assert_eq!(oembed.url, "https://www.youtube.com/watch?v=dQw4w9wgGcQ");
+                }
+                other => panic!("expected oembed, got {other:?}"),
+            },
+            _ => panic!("section"),
+        }
+    }
 }
 
 #[cfg(test)]

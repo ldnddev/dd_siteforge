@@ -93,6 +93,7 @@ pub fn component_label(component: &crate::model::SectionComponent) -> &'static s
         crate::model::SectionComponent::DataTable(_) => "dd-data-table",
         crate::model::SectionComponent::SearchResults(_) => "dd-search-results",
         crate::model::SectionComponent::Headline(_) => "dd-headline",
+        crate::model::SectionComponent::Oembed(_) => "dd-oembed",
     }
 }
 

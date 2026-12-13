@@ -239,6 +239,7 @@ fn field_for_blank(ctx: &str, label: &str) -> Option<&'static str> {
         "Name" => "parent_name",
         "Role" => "parent_role",
         "Text" => "text",
+        "Video URL" => "url",
         "Caption" => "caption",
         "Percentage" => "child_percentage",
         "Year" => "child_year",
@@ -595,6 +596,16 @@ fn validate_section_component(
             let ctx = format!("Page '{}' section '{}' dd-headline", page_id, section_id);
             push_if_blank(errors, &ctx, &headline.text, "Text");
         }
+        SectionComponent::Oembed(oembed) => {
+            let ctx = format!("Page '{}' section '{}' dd-oembed", page_id, section_id);
+            push_if_blank(errors, &ctx, &oembed.url, "Video URL");
+            if !oembed.url.trim().is_empty() && parse_oembed_url(&oembed.url).is_none() {
+                errors.field("url");
+                errors.push(format!(
+                    "{ctx} video URL is not a recognized YouTube or Vimeo link."
+                ));
+            }
+        }
         SectionComponent::DataTable(table) => {
             let ctx = format!("Page '{}' section '{}' dd-data-table", page_id, section_id);
             push_if_blank(errors, &ctx, &table.caption, "Caption");
@@ -859,7 +870,8 @@ fn component_sal(component: &SectionComponent) -> Option<(SalAnimation, Option<u
         SectionComponent::Slider(_)
         | SectionComponent::Modal(_)
         | SectionComponent::Spacer(_)
-        | SectionComponent::DataTable(_) => None,
+        | SectionComponent::DataTable(_)
+        | SectionComponent::Oembed(_) => None,
     }
 }
 
@@ -1620,6 +1632,68 @@ mod tests {
         assert!(
             errors.iter().all(|e| !e.contains("disallowed")),
             "header and footer sections accept dd-headline, got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn oembed_requires_a_youtube_or_vimeo_url_inside_a_section() {
+        use crate::model::DdOembed;
+        let oembed = |url: &str| {
+            SectionComponent::Oembed(DdOembed {
+                url: url.to_string(),
+            })
+        };
+
+        let mut blank = Site::starter();
+        let PageNode::Section(section) = &mut blank.pages[0].nodes[1] else {
+            panic!("starter node 1 expected to be a section");
+        };
+        section.columns[0].components.push(oembed("  "));
+        let errors = validate_site(&blank);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("dd-oembed") && e.contains("is missing Video URL.")),
+            "blank oembed url should fail, got {errors:?}"
+        );
+
+        let mut unknown = Site::starter();
+        let PageNode::Section(section) = &mut unknown.pages[0].nodes[1] else {
+            panic!("starter node 1 expected to be a section");
+        };
+        section.columns[0]
+            .components
+            .push(oembed("https://example.com/watch"));
+        let errors = validate_site(&unknown);
+        assert!(
+            errors.iter().any(|e| e.contains("YouTube or Vimeo")),
+            "unrecognized url should fail, got {errors:?}"
+        );
+
+        let mut page = Site::starter();
+        let PageNode::Section(section) = &mut page.pages[0].nodes[1] else {
+            panic!("starter node 1 expected to be a section");
+        };
+        section.columns[0]
+            .components
+            .push(oembed("https://www.youtube.com/watch?v=dQw4w9wgGcQ"));
+        let errors = validate_site(&page);
+        assert!(
+            errors.iter().all(|e| !e.contains("dd-oembed")),
+            "a YouTube url in a page section should pass, got {errors:?}"
+        );
+
+        let mut chrome = Site::starter();
+        chrome.header.sections[0].columns[0]
+            .components
+            .push(oembed("https://vimeo.com/123456789"));
+        chrome.footer.sections[0].columns[0]
+            .components
+            .push(oembed("https://youtu.be/dQw4w9wgGcQ"));
+        let errors = validate_site(&chrome);
+        assert!(
+            errors.iter().all(|e| !e.contains("dd-oembed")),
+            "header and footer sections accept dd-oembed, got {errors:?}"
         );
     }
 

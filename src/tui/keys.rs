@@ -128,14 +128,7 @@ mod tests {
     #[test]
     fn aliases_carry_a_one_time_hint() {
         let shift_b = press(KeyCode::Char('B'), KeyModifiers::SHIFT);
-        match hit(&shift_b, InputMode::Tmux, true) {
-            Some(Hit::Command {
-                command: Command::BuildAssets,
-                kind: BindingKind::Alias,
-                hint: Some("Build is now Ctrl+B"),
-            }) => {}
-            other => panic!("{other:?}"),
-        }
+        assert!(hit(&shift_b, InputMode::Tmux, true).is_none());
         let save = press(KeyCode::Char('s'), KeyModifiers::NONE);
         match hit(&save, InputMode::Legacy, false) {
             Some(Hit::Command {

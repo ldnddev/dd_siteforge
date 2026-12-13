@@ -516,28 +516,19 @@ pub fn tmux_var_is_set(value: Option<&str>) -> bool {
 }
 
 /// Status-line text for a one-time alias. The binding is unchanged.
-/// Under tmux, do not name Ctrl+B or a Ctrl+Shift+letter: those chords do
-/// not arrive. Name the key that does.
-pub fn alias_hint_text(hint: &'static str, in_tmux: bool) -> &'static str {
-    if !in_tmux {
-        return hint;
-    }
-    match hint {
-        "Build is now Ctrl+B" => "Build is Shift+B (or use the palette)",
-        other => other,
-    }
+pub fn alias_hint_text(hint: &'static str, _in_tmux: bool) -> &'static str {
+    hint
 }
 
 /// TUI help key. Outside tmux the sheet label is returned as stored.
-/// Under tmux, Ctrl+B and Ctrl+Shift+letter are replaced with the fallback
-/// that arrives: Shift+B for Build, the palette for New site.
+/// Under tmux, Ctrl+B and Ctrl+Shift+letter do not arrive, so those rows
+/// name the command palette.
 pub fn tui_help_key(label: &'static str, in_tmux: bool) -> &'static str {
     if !in_tmux {
         return label;
     }
     match label {
-        "Ctrl B" => "Shift+B",
-        "Ctrl Shift N" => "palette",
+        "Ctrl B" | "Ctrl Shift N" => "palette",
         other => other,
     }
 }
@@ -689,13 +680,7 @@ const BINDINGS: &[Binding] = &[
     Binding::on(Command::Export, Chord::ctrl("e"))
         .tui_only()
         .outside_text(),
-    Binding::on(Command::Export, Chord::shift("e"))
-        .tui_only()
-        .alias("Export is now Ctrl+E"),
     Binding::on(Command::Preview, Chord::ctrl("p")),
-    Binding::on(Command::Preview, Chord::shift("p"))
-        .tui_only()
-        .alias("Preview is now Ctrl+P"),
     Binding::on(Command::RefreshPreview, Chord::plain("f5")),
     Binding::on(Command::Validate, Chord::plain("f3")),
     Binding::on(Command::Save, Chord::ctrl("s")),
@@ -715,9 +700,6 @@ const BINDINGS: &[Binding] = &[
     Binding::on(Command::Insert, Chord::plain("/")).outside_text(),
     Binding::on(Command::AddPage, Chord::ctrl("n")),
     Binding::on(Command::BuildAssets, Chord::ctrl("b")).not_tmux(),
-    Binding::on(Command::BuildAssets, Chord::shift("b"))
-        .tui_only()
-        .alias("Build is now Ctrl+B"),
     Binding::on(Command::PageHealth, Chord::plain("f4")),
     Binding::on(Command::Redo, Chord::ctrl("r")),
     Binding::on(Command::Redo, Chord::ctrl_shift("z")).kitty_only(),
@@ -770,7 +752,6 @@ const BINDINGS: &[Binding] = &[
     Binding::vim(VimAction::Down, Chord::plain("j")),
     Binding::vim(VimAction::Up, Chord::plain("k")),
     Binding::vim(VimAction::First, Chord::plain("g")),
-    Binding::vim(VimAction::Last, Chord::shift("g")),
     Binding::vim(VimAction::Collapse, Chord::plain("h")),
     Binding::vim(VimAction::Expand, Chord::plain("l")),
     Binding::vim(VimAction::ToggleExpand, Chord::plain(" ")).tui_only(),
@@ -781,14 +762,8 @@ const BINDINGS: &[Binding] = &[
     Binding::vim(VimAction::Delete, Chord::plain("d")),
     Binding::vim(VimAction::Undo, Chord::plain("u")),
     Binding::vim(VimAction::Rename, Chord::plain("r")),
-    Binding::vim(VimAction::MoveDown, Chord::shift("j")),
-    Binding::vim(VimAction::MoveUp, Chord::shift("k")),
-    Binding::vim(VimAction::AddItem, Chord::shift("a")),
-    Binding::vim(VimAction::RemoveItem, Chord::shift("x")),
     Binding::vim(VimAction::PrevColumn, Chord::plain("c")),
     Binding::vim(VimAction::NextColumn, Chord::plain("v")),
-    Binding::vim(VimAction::AddColumn, Chord::shift("c")),
-    Binding::vim(VimAction::RemoveColumn, Chord::shift("v")),
 ];
 
 pub fn bindings() -> &'static [Binding] {
@@ -972,9 +947,9 @@ const SHEET: &[SheetRow] = &[
     },
     SheetRow {
         section: "Outline",
-        action: "First / last",
-        gui: "g G",
-        tui: "g G",
+        action: "First",
+        gui: "g",
+        tui: "g",
     },
     SheetRow {
         section: "Outline",
@@ -1005,12 +980,6 @@ const SHEET: &[SheetRow] = &[
         action: "Paste",
         gui: "p",
         tui: "p",
-    },
-    SheetRow {
-        section: "Outline",
-        action: "Move row",
-        gui: "J K",
-        tui: "J K",
     },
     SheetRow {
         section: "Sidebar · pages",
@@ -1124,10 +1093,7 @@ mod tests {
 
     #[test]
     fn tui_and_vim_letters_are_not_gui_chords() {
-        for token in [
-            ":", "?", "s", "j", "k", "g", "h", "l", "shift-g", "shift-e", "shift-a", "shift-b",
-            "shift-p",
-        ] {
+        for token in [":", "?", "s", "j", "k", "g", "h", "l"] {
             let chord = Chord::parse(token).unwrap_or_else(|| panic!("parse {token}"));
             assert_eq!(
                 command_for_chord(chord),
@@ -1229,10 +1195,7 @@ mod tests {
             Command::BuildAssets
         );
         assert!(q(Surface::Tui, InputMode::Tmux, true, false, "ctrl-b").is_none());
-        assert_eq!(
-            command_of(cmd("shift-b", InputMode::Tmux)),
-            Command::BuildAssets
-        );
+        assert!(q(Surface::Tui, InputMode::Tmux, true, false, "shift-b").is_none());
 
         assert_eq!(
             command_of(cmd("ctrl-shift-z", InputMode::Kitty)),
@@ -1262,12 +1225,7 @@ mod tests {
 
     #[test]
     fn aliases_are_marked_and_name_the_new_chord() {
-        for (token, hint) in [
-            ("shift-b", "Build is now Ctrl+B"),
-            ("shift-e", "Export is now Ctrl+E"),
-            ("shift-p", "Preview is now Ctrl+P"),
-            ("s", "Save is now Ctrl+S"),
-        ] {
+        for (token, hint) in [("s", "Save is now Ctrl+S")] {
             match cmd(token, InputMode::Legacy) {
                 Hit::Command {
                     kind: BindingKind::Alias,
@@ -1278,7 +1236,7 @@ mod tests {
             }
         }
         assert!(bindings().iter().any(|binding| {
-            binding.kind == BindingKind::Alias && binding.hint == Some("Build is now Ctrl+B")
+            binding.kind == BindingKind::Alias && binding.hint == Some("Save is now Ctrl+S")
         }));
     }
 
@@ -1336,10 +1294,7 @@ mod tests {
 
     #[test]
     fn vim_letters_follow_the_setting_in_both_apps_and_skip_text() {
-        let letters = [
-            "u", "d", "y", "p", ".", "j", "k", "g", "shift-g", "r", "h", "l", "shift-j", "shift-k",
-            "shift-a", "shift-x", "c", "v", "shift-c", "shift-v",
-        ];
+        let letters = ["u", "d", "y", "p", ".", "j", "k", "g", "r", "h", "l", "c", "v"];
         for surface in [Surface::Gui, Surface::Tui] {
             for token in letters {
                 assert!(
@@ -1393,6 +1348,25 @@ mod tests {
     }
 
     #[test]
+    fn shift_letter_is_not_a_command() {
+        for letter in 'a'..='z' {
+            let token = format!("shift-{letter}");
+            for surface in [Surface::Gui, Surface::Tui] {
+                for mode in [InputMode::Kitty, InputMode::Legacy, InputMode::Tmux] {
+                    assert!(
+                        q(surface, mode, true, false, &token).is_none(),
+                        "{surface:?} {mode:?} {token}"
+                    );
+                    assert!(
+                        q(surface, mode, true, true, &token).is_none(),
+                        "{surface:?} {mode:?} {token} in text"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shortcut_sheet_comes_from_this_module_and_keeps_gui_chords() {
         let text = shortcut_sheet()
             .iter()
@@ -1416,26 +1390,15 @@ mod tests {
         assert!(!tmux_var_is_set(Some("")));
         assert!(tmux_var_is_set(Some("/tmp/tmux-1000/default,1,0")));
 
+        assert_eq!(alias_hint_text("Save is now Ctrl+S", true), "Save is now Ctrl+S");
         assert_eq!(
-            alias_hint_text("Build is now Ctrl+B", false),
-            "Build is now Ctrl+B"
+            alias_hint_text("Save is now Ctrl+S", false),
+            "Save is now Ctrl+S"
         );
-        assert_eq!(
-            alias_hint_text("Build is now Ctrl+B", true),
-            "Build is Shift+B (or use the palette)"
-        );
-        for hint in [
-            "Export is now Ctrl+E",
-            "Preview is now Ctrl+P",
-            "Save is now Ctrl+S",
-        ] {
-            assert_eq!(alias_hint_text(hint, true), hint);
-            assert_eq!(alias_hint_text(hint, false), hint);
-        }
 
         assert_eq!(tui_help_key("Ctrl B", false), "Ctrl B");
         assert_eq!(tui_help_key("Ctrl Shift N", false), "Ctrl Shift N");
-        assert_eq!(tui_help_key("Ctrl B", true), "Shift+B");
+        assert_eq!(tui_help_key("Ctrl B", true), "palette");
         assert_eq!(tui_help_key("Ctrl Shift N", true), "palette");
         assert_eq!(tui_help_key("Ctrl E", true), "Ctrl E");
         assert_eq!(tui_help_key("Ctrl R", true), "Ctrl R");

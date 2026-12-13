@@ -110,6 +110,10 @@ pub const BUNDLED: &[(&str, &str)] = &[
         "dd-headline",
         include_str!("../../../templates/dd-headline.hbs"),
     ),
+    (
+        "dd-oembed",
+        include_str!("../../../templates/dd-oembed.hbs"),
+    ),
 ];
 
 pub fn bundled(name: &str) -> Option<&'static str> {

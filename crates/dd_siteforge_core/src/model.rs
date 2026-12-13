@@ -267,6 +267,7 @@ pub enum SectionComponent {
     DataTable(DdDataTable),
     SearchResults(DdSearchResults),
     Headline(DdHeadline),
+    Oembed(DdOembed),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -838,6 +839,12 @@ impl HeadingLevel {
             Self::H6 => 6,
         }
     }
+}
+
+/// YouTube or Vimeo player. The iframe is the only child of `.dd-oembed`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DdOembed {
+    pub url: String,
 }
 
 /// Page-section heading. The heading element is the root; text is plain.
@@ -3204,6 +3211,20 @@ mod tests {
                 assert!(s.sal_delay.is_none());
             }
             other => panic!("expected SearchResults, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn oembed_parses_a_video_url() {
+        let c: SectionComponent = serde_json::from_str(
+            r#"{"component_type":"oembed","url":"https://www.youtube.com/watch?v=dQw4w9wgGcQ"}"#,
+        )
+        .expect("oembed JSON should parse");
+        match c {
+            SectionComponent::Oembed(oembed) => {
+                assert_eq!(oembed.url, "https://www.youtube.com/watch?v=dQw4w9wgGcQ");
+            }
+            other => panic!("expected Oembed, got {other:?}"),
         }
     }
 

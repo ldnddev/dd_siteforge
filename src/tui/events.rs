@@ -32,23 +32,10 @@ impl App {
     pub(super) fn try_handle_pages_panel_key(&mut self, key: &event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         match key.code {
-            KeyCode::Char('A') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.begin_add_page();
-                true
-            }
-            KeyCode::Char('X') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                if self.site.pages.len() <= 1 {
-                    self.push_toast(ToastLevel::Warning, "Cannot delete last page.");
-                } else {
-                    let title = self.site.pages[self.selected_page].head.title.clone();
-                    self.modal = Some(Modal::ConfirmPrompt {
-                        message: format!("Delete \"{}\"? y/n", title),
-                        on_confirm: ConfirmKind::DeletePage,
-                    });
-                }
-                true
-            }
-            KeyCode::Char('u') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('u')
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
                 if let Some(page) = self.deleted_pages.pop() {
                     let msg = format!("Restored page: {}", page.head.title);
                     self.push_toast(ToastLevel::Success, msg);
@@ -64,27 +51,15 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char('J') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                if self.move_selected_page_among_siblings(true) {
-                    self.push_toast(ToastLevel::Success, "Moved page down.");
-                }
-                true
-            }
-            KeyCode::Char('K') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                if self.move_selected_page_among_siblings(false) {
-                    self.push_toast(ToastLevel::Success, "Moved page up.");
-                }
-                true
-            }
             KeyCode::Char(' ') => {
                 self.toggle_selected_page_expanded();
                 true
             }
-            KeyCode::Char('h') => {
+            KeyCode::Char('h') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.collapse_selected_page();
                 true
             }
-            KeyCode::Char('l') => {
+            KeyCode::Char('l') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.expand_selected_page();
                 true
             }
@@ -467,7 +442,7 @@ impl App {
                                             *scroll = scroll.saturating_sub(1);
                                         }
                                         KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
-                                        KeyCode::End | KeyCode::Char('G') => *scroll = max,
+                                        KeyCode::End => *scroll = max,
                                         _ => {}
                                     }
                                 }
@@ -496,7 +471,7 @@ impl App {
                                 KeyCode::Home | KeyCode::Char('g') => {
                                     super::settings::move_row(self, isize::MIN);
                                 }
-                                KeyCode::End | KeyCode::Char('G') => {
+                                KeyCode::End => {
                                     super::settings::move_row(self, isize::MAX);
                                 }
                                 KeyCode::Enter => super::settings::activate(self),
@@ -579,10 +554,7 @@ impl App {
                     && self.try_handle_pages_panel_key(&k)
                 {
                     self.sync_tree_row_with_selection();
-                    matches!(
-                        k.code,
-                        KeyCode::Char('u') | KeyCode::Char('J') | KeyCode::Char('K')
-                    )
+                    matches!(k.code, KeyCode::Char('u'))
                 } else if let Some(changed) = self.dispatch_listed_key(&k) {
                     changed
                 } else {
@@ -1143,7 +1115,6 @@ fn theme_motion(key: ldnddev_theme::EditorKey) -> bool {
             | ldnddev_theme::EditorKey::Char('j')
             | ldnddev_theme::EditorKey::Char('k')
             | ldnddev_theme::EditorKey::Char('g')
-            | ldnddev_theme::EditorKey::Char('G')
     )
 }
 
@@ -1198,10 +1169,13 @@ fn settings_section_dir(app: &App, k: &crossterm::event::KeyEvent) -> Option<isi
 }
 
 fn save_target_key(app: &App, k: &crossterm::event::KeyEvent) -> bool {
-    if editing_theme_hex(app) || k.modifiers.contains(KeyModifiers::CONTROL) {
+    if editing_theme_hex(app)
+        || k.modifiers.contains(KeyModifiers::CONTROL)
+        || k.modifiers.contains(KeyModifiers::SHIFT)
+    {
         return false;
     }
-    matches!(k.code, KeyCode::Char('t') | KeyCode::Char('T'))
+    matches!(k.code, KeyCode::Char('t'))
 }
 
 fn toggle_save_target(app: &mut App) {

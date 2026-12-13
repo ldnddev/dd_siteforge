@@ -185,7 +185,7 @@ dd_siteforge init-site site.json --name my-site</code></pre>
     <p>Without <code>--name</code> it prompts (or uses the folder name when stdin is not a TTY). Put author images in <code>source/images/</code> (URLs in the TUI look like <code>assets/images/hero.jpg</code>).</p>
 
     <h3>CSS / JS</h3>
-    <p>When the site has <code>.lando.yml</code>, the TUI <kbd>Ctrl+B</kbd> runs <code>lando grunt build</code> (Lando owns Node). Otherwise it runs <code>npx grunt build</code>. Host Node still works from a shell.</p>
+    <p>When the site has <code>.lando.yml</code>, the TUI <kbd>Ctrl+B</kbd> runs <code>lando grunt build</code> (Lando owns Node). Otherwise it runs <code>npx grunt build</code>. Inside tmux, <kbd>Ctrl+B</kbd> does not arrive, so build from the command palette. Host Node still works from a shell.</p>
 <pre><code>lando start
 lando npm install
 lando grunt build        # or in the TUI: Ctrl+B</code></pre>
@@ -288,7 +288,7 @@ dd_siteforge serve site.json          # export + http://127.0.0.1:8765/
         <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Focus Regions / Pages / Layout / Details</td></tr>
         <tr><td><kbd>Tab</kbd></td><td>Next page</td></tr>
         <tr><td><kbd>Ctrl+Q</kbd></td><td>Quit</td></tr>
-        <tr><td><kbd>Ctrl+N</kbd> <kbd>Shift+X</kbd> <kbd>r</kbd></td><td>Pages: add / delete / rename</td></tr>
+        <tr><td><kbd>Ctrl+N</kbd> <kbd>r</kbd></td><td>Pages: add / rename</td></tr>
         <tr><td><kbd>j</kbd> <kbd>k</kbd> <kbd>Enter</kbd> <kbd>d</kbd> <kbd>y</kbd> <kbd>p</kbd> <kbd>u</kbd></td><td>Layout: move / edit / delete / copy / paste / undo</td></tr>
         <tr><td><kbd>Ctrl+S</kbd> in a form</td><td>Save the form (Esc cancels)</td></tr>
       </tbody>

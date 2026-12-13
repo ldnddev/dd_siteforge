@@ -69,14 +69,7 @@ impl App {
                         parts.push(quit);
                         parts.push("r:Rename");
                     } else {
-                        parts.extend_from_slice(&[
-                            "Ctrl+N:Add",
-                            "Shift+X:Del",
-                            "u:Undo-page",
-                            "r:Rename",
-                            "Shift+J/K:Move",
-                            quit,
-                        ]);
+                        parts.extend_from_slice(&["Ctrl+N:Add", "u:Undo-page", "r:Rename", quit]);
                     }
                 }
                 SidebarSection::Regions => {
@@ -99,7 +92,6 @@ impl App {
                             "p:Paste",
                             "u:Undo-tree",
                             "r:Col-id",
-                            "J/K:Move",
                             quit,
                         ]);
                     } else {
@@ -111,7 +103,6 @@ impl App {
                             "p:Paste",
                             "u:Undo-tree",
                             "r:Col-id",
-                            "J/K:Move",
                             "Ctrl+P:Preview",
                             quit,
                         ]);

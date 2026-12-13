@@ -25,6 +25,7 @@ pub enum ComponentKind {
     DataTable,
     SearchResults,
     Headline,
+    Oembed,
 }
 
 impl ComponentKind {
@@ -54,6 +55,7 @@ impl ComponentKind {
             Self::DataTable,
             Self::SearchResults,
             Self::Headline,
+            Self::Oembed,
         ]
     }
 
@@ -83,6 +85,7 @@ impl ComponentKind {
             ComponentKind::DataTable => "dd-data-table",
             ComponentKind::SearchResults => "dd-search-results",
             ComponentKind::Headline => "dd-headline",
+            ComponentKind::Oembed => "dd-oembed",
         }
     }
 
@@ -110,6 +113,7 @@ impl ComponentKind {
             crate::model::SectionComponent::DataTable(_) => Self::DataTable,
             crate::model::SectionComponent::SearchResults(_) => Self::SearchResults,
             crate::model::SectionComponent::Headline(_) => Self::Headline,
+            crate::model::SectionComponent::Oembed(_) => Self::Oembed,
         }
     }
 
@@ -382,6 +386,11 @@ impl ComponentKind {
                     sal_delay: None,
                 })
             }
+            ComponentKind::Oembed => {
+                crate::model::SectionComponent::Oembed(crate::model::DdOembed {
+                    url: String::new(),
+                })
+            }
         }
     }
 
@@ -428,5 +437,10 @@ mod tests {
         assert!(ComponentKind::Cta.allowed_in(InsertRegion::Page));
         assert!(ComponentKind::Cta.allowed_in(InsertRegion::Header));
         assert!(!ComponentKind::Cta.allowed_in(InsertRegion::Site));
+
+        assert!(ComponentKind::Oembed.allowed_in(InsertRegion::Page));
+        assert!(ComponentKind::Oembed.allowed_in(InsertRegion::Header));
+        assert!(ComponentKind::Oembed.allowed_in(InsertRegion::Footer));
+        assert!(!ComponentKind::Oembed.allowed_in(InsertRegion::Site));
     }
 }

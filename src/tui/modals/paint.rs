@@ -672,11 +672,11 @@ impl App {
                 let selected = state.selected_sub_item.get(field.id).copied().unwrap_or(0);
                 let mut lines: Vec<String> = Vec::new();
                 lines.push(format!(
-                    "{} item(s) — A add · X remove · Shift+J/K move · Enter edit",
+                    "{} item(s) — Enter edit",
                     items.len()
                 ));
                 if items.is_empty() {
-                    lines.push("  (no items; press A to add)".to_string());
+                    lines.push("  (no items)".to_string());
                 } else {
                     for (i, item) in items.iter().enumerate() {
                         let summary = item

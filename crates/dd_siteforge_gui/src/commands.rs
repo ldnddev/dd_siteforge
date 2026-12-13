@@ -144,12 +144,26 @@ pub fn resolve(key: &str, vim: bool, scope: Scope) -> KeyHit {
             };
         }
     }
+    if let Some(ch) = shifted_letter(&key) {
+        return KeyHit::Type(ch);
+    }
     match key.as_str() {
         "down" => KeyHit::Motion(Motion::Down),
         "up" => KeyHit::Motion(Motion::Up),
         other if is_typeable(other) => KeyHit::Type(other.chars().next().unwrap_or('?')),
         _ => KeyHit::Ignore,
     }
+}
+
+/// `shift-e` is the uppercase letter E. It is never a command.
+fn shifted_letter(key: &str) -> Option<char> {
+    let rest = key.strip_prefix("shift-")?;
+    let mut chars = rest.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() || !ch.is_ascii_lowercase() {
+        return None;
+    }
+    Some(ch.to_ascii_uppercase())
 }
 
 fn vim_hit(action: core::VimAction) -> KeyHit {
@@ -300,10 +314,8 @@ mod tests {
             resolve("g", true, Scope::List),
             KeyHit::Motion(Motion::First)
         );
-        assert_eq!(
-            resolve("shift-g", true, Scope::List),
-            KeyHit::Motion(Motion::Last)
-        );
+        assert_eq!(resolve("shift-g", true, Scope::List), KeyHit::Type('G'));
+        assert_eq!(resolve("shift-e", true, Scope::Text), KeyHit::Type('E'));
         assert_eq!(
             resolve("h", true, Scope::List),
             KeyHit::Motion(Motion::Collapse)
@@ -362,11 +374,8 @@ mod tests {
                 "{key} with vim on"
             );
         }
-        assert_eq!(
-            resolve("shift-j", true, Scope::List),
-            KeyHit::Verb(Verb::MoveDown)
-        );
-        assert_eq!(resolve("shift-j", false, Scope::List), KeyHit::Ignore);
+        assert_eq!(resolve("shift-j", true, Scope::List), KeyHit::Type('J'));
+        assert_eq!(resolve("shift-j", false, Scope::List), KeyHit::Type('J'));
         assert_eq!(
             resolve("space", true, Scope::List),
             KeyHit::Verb(Verb::ToggleExpand)
