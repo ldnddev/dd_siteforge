@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use dd_siteforge_core::model::{Page, PageNode, PageTemplate, SectionComponent, Site};
 use dd_siteforge_core::session::{self, RecentSite, Session};
 use dd_siteforge_core::storage::save_site;
-use gpui::{AppContext, ClipboardItem, KeyDownEvent, Keystroke, Modifiers, TestAppContext};
+use gpui::{
+    AppContext, ClipboardItem, Focusable, KeyDownEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext, px, size,
+};
 
 use crate::document::SavePhase;
 use crate::keys::{self, INSPECTOR_KBD, SIDEBAR_KBD};
@@ -1854,5 +1857,229 @@ fn export_must_include_active_title_edit(cx: &mut TestAppContext) {
         shell.drain_background();
         let output = std::fs::read_to_string(dir.path().join("web/index.html")).unwrap();
         assert!(output.contains("Review123"), "HTML is missing edit");
+    });
+}
+
+fn draw_window(
+    cx: &mut TestAppContext,
+    options: ShellOptions,
+) -> (gpui::WindowHandle<Shell>, VisualTestContext) {
+    cx.update(|cx| gpui_component::init(cx));
+    let handle = cx.open_window(size(px(1280.0), px(800.0)), |window, cx| {
+        let shell = Shell::open(options, cx);
+        window.focus(&shell.focus_handle(cx), cx);
+        shell
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, app| {
+        window.draw(app).clear(app);
+    });
+    (handle, visual)
+}
+
+fn redraw(visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        window.draw(app).clear(app);
+    });
+}
+
+fn with_shell(
+    handle: gpui::WindowHandle<Shell>,
+    visual: &mut VisualTestContext,
+    f: impl FnOnce(&mut Shell),
+) {
+    handle
+        .update(&mut visual.cx, |shell, _, _| f(shell))
+        .unwrap();
+}
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    visual.simulate_click(bounds.center(), Modifiers::none());
+    redraw(visual);
+}
+
+fn editor_site(dir: &std::path::Path) -> ShellOptions {
+    let path = dir.join("site.json");
+    save_site(&path, &Site::starter()).unwrap();
+    opts(dir, Some(path))
+}
+
+#[gpui::test]
+fn palette_overlay_keeps_the_footer_in_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    let footer = visual.debug_bounds("status-bar").expect("status bar");
+    assert!(visual.debug_bounds("export-site").is_some());
+    assert!(visual.debug_bounds("toggle-sidebar").is_some());
+    assert!(visual.debug_bounds("title-search").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Run a command…"));
+    });
+    click_selector(&mut visual, "title-search");
+    let open = visual.debug_bounds("status-bar").expect("status bar");
+    assert_eq!(footer.origin.y, open.origin.y);
+    assert!(visual.debug_bounds("command-palette").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        for key in ["f", "i", "n", "d"] {
+            shell.handle_key(key);
+        }
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("palette-find").is_some());
+    click_selector(&mut visual, "palette-find");
+    assert!(visual.debug_bounds("command-palette").is_none());
+    assert!(visual.debug_bounds("find-overlay").is_some());
+    let still = visual.debug_bounds("status-bar").expect("status bar");
+    assert_eq!(footer.origin.y, still.origin.y);
+    let card = visual.debug_bounds("find-overlay").unwrap();
+    visual.simulate_click(gpui::point(px(8.0), card.center().y), Modifiers::none());
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("find-overlay").is_none());
+    let closed = visual.debug_bounds("status-bar").expect("status bar");
+    assert_eq!(footer.origin.y, closed.origin.y);
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Find cancelled."));
+    });
+}
+
+#[gpui::test]
+fn sidebar_toggle_is_editor_only(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_handle, mut visual) = draw_window(cx, opts(dir.path(), None));
+    assert!(visual.debug_bounds("toggle-sidebar").is_none());
+    assert!(visual.debug_bounds("export-site").is_none());
+    assert!(visual.debug_bounds("title-search").is_some());
+
+    let missing = dir.path().join("missing.json");
+    let (_handle, mut visual) = draw_window(cx, opts(dir.path(), Some(missing)));
+    assert!(visual.debug_bounds("toggle-sidebar").is_none());
+    assert!(visual.debug_bounds("export-site").is_none());
+    with_shell(_handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("screen:error"));
+    });
+}
+
+#[gpui::test]
+fn overlay_clicks_insert_rename_shrink_markdown_and_name_the_project(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("DD-SECTION · SECTION-1");
+        shell.handle_key("/");
+    });
+    redraw(&mut visual);
+    let row = visual.debug_bounds("insert-row-0").expect("insert row");
+    assert!(row.origin.y > px(0.0) && row.origin.y < px(800.0));
+    click_selector(&mut visual, "insert-row-2");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("Added dd-cta"), "{text}");
+        assert!(!text.contains("Insert block…"), "{text}");
+        shell.handle_key("r");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("rename-overlay").is_some());
+    assert!(visual.debug_bounds("rename-field").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        shell.handle_key("x");
+    });
+    click_selector(&mut visual, "rename-confirm");
+    assert!(visual.debug_bounds("rename-overlay").is_none());
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("Renamed page: Homex"), "{text}");
+        shell.testing_offer_shrink(3000);
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("shrink-thumb").is_some());
+    assert!(visual.debug_bounds("shrink-keep").is_some());
+    assert!(visual.debug_bounds("shrink-resize").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        assert!(
+            shell
+                .visible_text()
+                .contains("This image is 3000 px on the long edge.")
+        );
+    });
+    click_selector(&mut visual, "shrink-resize");
+    assert!(visual.debug_bounds("shrink-overlay").is_none());
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        assert!(shell.focus_field_id("parent_copy"));
+        shell.handle_key("ctrl-e");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("markdown-overlay").is_some());
+    assert!(visual.debug_bounds("markdown-body").is_some());
+    click_selector(&mut visual, "markdown-close");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(!text.contains("Expanded markdown"), "{text}");
+        shell.handle_key("ctrl-shift-n");
+    });
+    redraw(&mut visual);
+    let folder = visual.debug_bounds("new-site-folder").expect("folder");
+    let project = visual.debug_bounds("new-site-project").expect("project");
+    assert!(folder.origin.y < project.origin.y);
+    click_selector(&mut visual, "new-site-project");
+    with_shell(handle, &mut visual, |shell| {
+        shell.handle_key("a");
+        shell.handle_key("c");
+        shell.handle_key("m");
+        shell.handle_key("e");
+        let text = shell.visible_text();
+        assert!(text.contains("new-site-field:1"), "{text}");
+        assert!(text.contains("Project acme"), "{text}");
+    });
+}
+
+#[gpui::test]
+fn toasts_expire_and_undo_stays_until_clicked(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        for _ in 0..6 {
+            shell.handle_key("ctrl-k");
+            shell.handle_key("escape");
+        }
+        let cancelled = shell
+            .lines()
+            .iter()
+            .filter(|line| line.as_str() == "Command palette cancelled.")
+            .count();
+        assert_eq!(cancelled, 5);
+        shell.select_outline_label("DD-SECTION · SECTION-1");
+        shell.handle_key("/");
+        shell.handle_key("down");
+        shell.handle_key("down");
+        shell.handle_key("enter");
+        shell.select_outline_label("dd-cta");
+        shell.handle_key("delete");
+        let text = shell.visible_text();
+        assert!(text.contains("Deleted component."), "{text}");
+        assert!(text.contains("Undo"), "{text}");
+        shell.testing_expire_toasts();
+        let text = shell.visible_text();
+        assert!(!text.contains("Deleted component."), "{text}");
+        assert!(text.contains("Undo"), "{text}");
+        assert!(
+            !text.lines().any(|line| line == "dd-cta"),
+            "delete removed the component\n{text}"
+        );
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("toast-undo").is_some());
+    click_selector(&mut visual, "toast-undo");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(
+            text.lines().any(|line| line == "dd-cta"),
+            "undo restored the component\n{text}"
+        );
+        assert!(!text.lines().any(|line| line == "Undo"), "{text}");
     });
 }

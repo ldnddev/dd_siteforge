@@ -12,6 +12,7 @@ mod keys;
 mod motion;
 mod new_site;
 mod overflow;
+mod overlays;
 mod paint;
 mod present;
 mod preview;

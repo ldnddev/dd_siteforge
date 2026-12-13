@@ -33,6 +33,7 @@ use crate::document::{self, Document, SaveKind, SavePhase};
 use crate::find_site::{self, FindTarget};
 use crate::keys::{self, show_inspector_tooltip, show_sidebar_tooltip};
 use crate::new_site::{self, CreatedSite};
+use crate::overlays::{self, LiveNotice, Notice, StickyAction, StickyKind};
 use crate::paint::{self, token};
 use crate::present::{
     BlueprintFace, FieldChrome, InspTab, InspectorView, NARROW_COLUMN_MIN, OutlineBlock,
@@ -166,12 +167,6 @@ pub(crate) fn go_to_field_visible(has_target: bool, selected: bool, hovered: boo
     has_target && (selected || hovered)
 }
 
-#[derive(Clone, Debug)]
-enum Notice {
-    Text(String),
-    ExportRun(publish::ExportRunCard),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Welcome,
@@ -261,7 +256,9 @@ pub struct Shell {
     quit_dialog: bool,
     restore_open: bool,
     backup_note: Option<String>,
-    toasts: Vec<Notice>,
+    toasts: Vec<LiveNotice>,
+    /// Last theme warning already sent to the toast stack.
+    theme_warning_shown: Option<String>,
     preview_note: String,
     revealed: Option<PathBuf>,
     pub quit: bool,
@@ -405,6 +402,7 @@ impl Shell {
             restore_open: false,
             backup_note: None,
             toasts: Vec::new(),
+            theme_warning_shown: None,
             preview_note: String::new(),
             revealed: None,
             quit: false,
@@ -526,6 +524,8 @@ impl Shell {
         self.enqueue_autosave(now);
         self.poll_jobs();
         self.take_notice();
+        overlays::prune_expired(&mut self.toasts, now);
+        self.note_theme_warning();
     }
 
     fn play(&mut self, id: &'static str) {
@@ -853,6 +853,7 @@ impl Shell {
         lines.push(format!("title:{}", self.title_name()));
         if matches!(self.screen, Screen::Editor | Screen::Welcome) {
             lines.push("title-search:240".to_string());
+            lines.push("Run a command…".to_string());
         }
         if self.screen == Screen::Editor {
             if let Some(doc) = &self.document {
@@ -1087,6 +1088,8 @@ impl Shell {
             lines.push("New site".to_string());
             lines.push("Ctrl Shift N".to_string());
             lines.push(format!("Folder {}", self.new_site.folder));
+            lines.push(format!("Project {}", self.new_site.project));
+            lines.push(format!("new-site-field:{}", self.new_site.field));
             lines.push(format!("Slug: {}", self.slug_preview()));
             lines.push(
                 "Creates site.json and the starter kit (Gruntfile.js, package.json, .lando.yml, .ddev/config.yaml, source/, templates)."
@@ -1169,6 +1172,12 @@ impl Shell {
         if self.edit.delete_toast.is_some() {
             lines.push("Undo".to_string());
             lines.push("Ctrl Z".to_string());
+        }
+        if self.edit.active().is_some_and(|draft| draft.expanded) {
+            lines.push("Expanded markdown".to_string());
+            if let Some(id) = self.edit.focused_id() {
+                lines.push(format!("expanded:{id}"));
+            }
         }
         self.push_notice_lines(&mut lines);
         if !self.preview_note.is_empty() {
@@ -3205,20 +3214,43 @@ impl Shell {
     }
 
     fn toast(&mut self, text: impl Into<String>) {
-        self.toasts.push(Notice::Text(text.into()));
-        self.trim_notices();
+        overlays::push_notice(&mut self.toasts, Notice::Text(text.into()));
     }
 
-    fn trim_notices(&mut self) {
-        if self.toasts.len() > 5 {
-            self.toasts.remove(0);
+    fn note_theme_warning(&mut self) {
+        match &self.theme.warning {
+            Some(warning) if self.theme_warning_shown.as_deref() != Some(warning.as_str()) => {
+                let warning = warning.clone();
+                self.theme_warning_shown = Some(warning.clone());
+                self.toast(warning);
+            }
+            None => self.theme_warning_shown = None,
+            _ => {}
         }
     }
 
     #[cfg(test)]
+    pub fn testing_expire_toasts(&mut self) {
+        let born = Instant::now() - overlays::TOAST_TTL - std::time::Duration::from_secs(1);
+        for toast in &mut self.toasts {
+            toast.born = born;
+        }
+        overlays::prune_expired(&mut self.toasts, Instant::now());
+    }
+
+    #[cfg(test)]
+    pub fn testing_offer_shrink(&mut self, edge: u32) {
+        self.shrink = Some(ShrinkOffer {
+            source: PathBuf::from("missing-wide.png"),
+            field_id: "parent_image_url".to_string(),
+            long_edge: edge,
+        });
+    }
+
+    #[cfg(test)]
     fn push_notice_lines(&self, lines: &mut Vec<String>) {
-        for notice in &self.toasts {
-            match notice {
+        for toast in &self.toasts {
+            match &toast.notice {
                 Notice::Text(text) => lines.push(text.clone()),
                 Notice::ExportRun(card) => {
                     lines.push(card.title.to_string());
@@ -3237,13 +3269,12 @@ impl Shell {
         if let Some(slot) = self
             .toasts
             .iter_mut()
-            .find(|notice| matches!(notice, Notice::ExportRun(_)))
+            .find(|toast| matches!(toast.notice, Notice::ExportRun(_)))
         {
-            *slot = notice;
+            slot.notice = notice;
             return;
         }
-        self.toasts.push(notice);
-        self.trim_notices();
+        overlays::push_notice(&mut self.toasts, notice);
     }
 
     fn replace_export_run(&mut self, text: impl Into<String>) {
@@ -3251,9 +3282,10 @@ impl Shell {
         if let Some(slot) = self
             .toasts
             .iter_mut()
-            .find(|notice| matches!(notice, Notice::ExportRun(_)))
+            .find(|toast| matches!(toast.notice, Notice::ExportRun(_)))
         {
-            *slot = Notice::Text(text);
+            slot.notice = Notice::Text(text);
+            slot.born = Instant::now();
         } else {
             self.toast(text);
         }
@@ -3261,7 +3293,7 @@ impl Shell {
 
     fn clear_export_run(&mut self) {
         self.toasts
-            .retain(|notice| !matches!(notice, Notice::ExportRun(_)));
+            .retain(|toast| !matches!(toast.notice, Notice::ExportRun(_)));
     }
 
     fn take_notice(&mut self) {
@@ -3610,7 +3642,7 @@ impl Shell {
     fn edit_key(&mut self, key: &str) -> bool {
         if self.shrink.is_some() {
             match shrink_choice(key) {
-                Some(ShrinkChoice::Cancel) => self.shrink = None,
+                Some(ShrinkChoice::Cancel) => self.cancel_shrink(),
                 Some(ShrinkChoice::AsIs) => self.finish_shrink(false),
                 Some(ShrinkChoice::Shrink) => self.finish_shrink(true),
                 None => {}
@@ -3619,7 +3651,7 @@ impl Shell {
         }
         if self.rename.is_some() {
             match key {
-                "escape" => self.rename = None,
+                "escape" => self.cancel_rename(),
                 "enter" => self.commit_rename(),
                 "backspace" => {
                     if let Some(text) = self.rename.as_mut() {
@@ -4215,10 +4247,7 @@ impl Shell {
     fn insert_key(&mut self, key: &str) {
         let kinds = self.filtered_kinds();
         match key {
-            "escape" => {
-                self.insert_open = false;
-                self.toast("Component picker cancelled.");
-            }
+            "escape" => self.dismiss_insert(),
             "up" if self.insert_index > 0 => self.insert_index -= 1,
             "down" if self.insert_index + 1 < kinds.len() => self.insert_index += 1,
             "k" if self.settings.vim_keys && self.insert_index > 0 => self.insert_index -= 1,
@@ -5133,6 +5162,109 @@ impl Shell {
         });
     }
 
+    pub(crate) fn refocus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    pub(crate) fn dismiss_palette(&mut self) {
+        if self.palette.take().is_some() {
+            self.play("popover-close");
+            self.toast("Command palette cancelled.");
+        }
+    }
+
+    pub(crate) fn choose_palette_row(&mut self, index: usize) {
+        if let Some(palette) = &mut self.palette {
+            palette.selected = index;
+        }
+        self.run_palette_selection();
+    }
+
+    pub(crate) fn dismiss_find(&mut self) {
+        if self.find.take().is_some() {
+            self.play("popover-close");
+            self.toast("Find cancelled.");
+        }
+    }
+
+    pub(crate) fn choose_find_row(&mut self, index: usize) {
+        if let Some(find) = &mut self.find {
+            find.selected = index;
+        }
+        self.jump_selected_find();
+    }
+
+    pub(crate) fn dismiss_insert(&mut self) {
+        if self.insert_open {
+            self.insert_open = false;
+            self.toast("Component picker cancelled.");
+        }
+    }
+
+    pub(crate) fn choose_insert_row(&mut self, index: usize) {
+        self.insert_index = index;
+        let kinds = self.filtered_kinds();
+        self.commit_insert(&kinds);
+    }
+
+    pub(crate) fn cancel_rename(&mut self) {
+        self.rename = None;
+    }
+
+    pub(crate) fn confirm_rename(&mut self) {
+        self.commit_rename();
+    }
+
+    pub(crate) fn cancel_shrink(&mut self) {
+        self.shrink = None;
+    }
+
+    pub(crate) fn keep_original_image(&mut self) {
+        self.finish_shrink(false);
+    }
+
+    pub(crate) fn resize_offered_image(&mut self) {
+        self.finish_shrink(true);
+    }
+
+    pub(crate) fn close_expanded_markdown(&mut self) {
+        if self.edit.active().is_some_and(|draft| draft.expanded) {
+            let _ = self.edit.toggle_expanded();
+        }
+    }
+
+    pub(crate) fn undo_delete_toast(&mut self) {
+        self.undo_edit();
+        self.edit.delete_toast = None;
+    }
+
+    pub(crate) fn focus_new_site_field(&mut self, field: u8) {
+        self.new_site.field = u8::from(field != 0);
+    }
+
+    pub(crate) fn reveal_export(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.export_reveal.clone() else {
+            return;
+        };
+        self.revealed = Some(path.clone());
+        if self.quit_runtime {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        cx.reveal_path(&path);
+    }
+
+    pub(crate) fn open_browser_fallback(&mut self) {
+        if let Some(url) = self.browser_urls.last().cloned() {
+            self.launch_browser(&url);
+        }
+        self.browser_fallback = false;
+    }
+
     fn palette_key(&mut self, key: &str) {
         let vim = self.settings.vim_keys;
         let len = self
@@ -5141,11 +5273,7 @@ impl Shell {
             .map(|palette| commands::filter_commands(&palette.query).len())
             .unwrap_or(0);
         match key {
-            "escape" => {
-                self.palette = None;
-                self.play("popover-close");
-                self.toast("Command palette cancelled.");
-            }
+            "escape" => self.dismiss_palette(),
             "enter" => self.run_palette_selection(),
             "backspace" => {
                 if let Some(palette) = &mut self.palette {
@@ -5201,11 +5329,7 @@ impl Shell {
             })
             .unwrap_or(0);
         match key {
-            "escape" => {
-                self.find = None;
-                self.play("popover-close");
-                self.toast("Find cancelled.");
-            }
+            "escape" => self.dismiss_find(),
             "enter" => self.jump_selected_find(),
             "backspace" => {
                 if let Some(find) = &mut self.find {
@@ -5990,6 +6114,150 @@ impl Shell {
         }
         allow
     }
+
+    fn palette_rows(&self) -> Vec<overlays::PaletteRow> {
+        let Some(palette) = &self.palette else {
+            return Vec::new();
+        };
+        let items = commands::filter_commands(&palette.query);
+        let build_running = self.build_rx.is_some();
+        let export_running = self.export_rx.is_some();
+        let glyph = crate::motion::running_glyph(self.settings.reduced_motion);
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(index, cmd)| {
+                let spinning = (cmd.id == CommandId::BuildAssets && build_running)
+                    || (cmd.id == CommandId::Export && export_running);
+                overlays::PaletteRow {
+                    index,
+                    title: cmd.title,
+                    kbd: cmd.kbd,
+                    detail: commands::palette_detail(
+                        &cmd,
+                        build_running,
+                        &self.build_status,
+                        export_running,
+                        &self.export_progress,
+                    ),
+                    selected: index == palette.selected,
+                    spinning,
+                    glyph,
+                }
+            })
+            .collect()
+    }
+
+    fn find_rows(&self) -> Vec<overlays::FindRow> {
+        let Some(find) = &self.find else {
+            return Vec::new();
+        };
+        let hits = self
+            .document
+            .as_ref()
+            .map(|doc| find_site::find_hits(&doc.site, &find.query))
+            .unwrap_or_default();
+        hits.into_iter()
+            .enumerate()
+            .map(|(index, hit)| overlays::FindRow {
+                index,
+                label: hit.label,
+                selected: index == find.selected,
+            })
+            .collect()
+    }
+
+    fn insert_rows(&self) -> Vec<overlays::InsertRow> {
+        if !self.insert_open {
+            return Vec::new();
+        }
+        self.filtered_kinds()
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| overlays::InsertRow {
+                index,
+                group: dd_siteforge_core::edits::insert_group(kind),
+                label: kind.label(),
+                selected: index == self.insert_index,
+            })
+            .collect()
+    }
+
+    fn insert_footer(&self) -> String {
+        let after = self
+            .edit
+            .last_insert
+            .map(|kind| kind.label())
+            .unwrap_or("the selection");
+        let kinds = if self.insert_open {
+            self.filtered_kinds().len()
+        } else {
+            0
+        };
+        format!("Enter inserts after {after} · {kinds} kinds")
+    }
+
+    fn expanded_field(&self) -> Option<overlays::ExpandedField> {
+        let draft = self.edit.active()?;
+        if !draft.expanded {
+            return None;
+        }
+        let field = draft.state.focused()?;
+        Some(overlays::ExpandedField {
+            id: field.id.to_string(),
+            label: field.label.to_string(),
+            value: draft.state.get(field.id).to_string(),
+        })
+    }
+
+    fn sticky_actions(&self) -> Vec<StickyAction> {
+        let mut actions = Vec::new();
+        if let Some(message) = &self.edit.delete_toast {
+            actions.push(StickyAction {
+                selector: "toast-undo",
+                button: "toast-undo",
+                label: "Undo",
+                detail: message.clone(),
+                kind: StickyKind::Undo,
+            });
+        }
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.save_error.is_some())
+        {
+            actions.push(StickyAction {
+                selector: "toast-retry",
+                button: "toast-retry",
+                label: "Retry",
+                detail: "Autosave failed".into(),
+                kind: StickyKind::Retry,
+            });
+        }
+        if self.export_reveal.is_some() {
+            actions.push(StickyAction {
+                selector: "toast-reveal",
+                button: "reveal-export",
+                label: "Reveal",
+                detail: "Export finished".into(),
+                kind: StickyKind::Reveal,
+            });
+        }
+        if self.browser_fallback {
+            actions.push(StickyAction {
+                selector: "toast-browser",
+                button: "open-in-browser",
+                label: "Open in browser",
+                detail: self
+                    .browser_urls
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "Preview".into()),
+                kind: StickyKind::OpenBrowser,
+            });
+        }
+        actions
+    }
 }
 
 impl Focusable for Shell {
@@ -6014,6 +6282,7 @@ impl Render for Shell {
         if height > 0.0 {
             self.last_height = height;
         }
+        self.note_theme_warning();
         let theme = &self.theme.gui;
         let base = token(theme, "surface.base");
         let panel = token(theme, "surface.panel");
@@ -6107,9 +6376,9 @@ impl Render for Shell {
             .as_ref()
             .map(|sheet| (sheet.preview, sheet.path.clone(), sheet.error.clone()));
         let export_failure = self.export_failure.clone();
-        let show_reveal = self.export_reveal.is_some();
-        let browser_fallback = self.browser_fallback;
         let folder_value = self.new_site.folder.clone();
+        let project_value = self.new_site.project.clone();
+        let new_site_field = self.new_site.field;
         let slug = if new_site_open {
             self.slug_preview()
         } else {
@@ -6135,8 +6404,22 @@ impl Render for Shell {
             String::new()
         };
         let toasts = self.toasts.clone();
+        let sticky = self.sticky_actions();
         let preview_note = self.preview_note.clone();
-        let phase5 = self.phase5_lines();
+        let palette_query = self.palette.as_ref().map(|palette| palette.query.clone());
+        let palette_rows = self.palette_rows();
+        let find_query = self.find.as_ref().map(|find| find.query.clone());
+        let find_rows = self.find_rows();
+        let insert_open = self.insert_open;
+        let insert_query = self.insert_query.clone();
+        let insert_rows = self.insert_rows();
+        let insert_footer = self.insert_footer();
+        let rename_title = self.rename.clone();
+        let shrink_offer = self.shrink.as_ref().map(|offer| overlays::ShrinkOfferView {
+            path: offer.source.clone(),
+            long_edge: offer.long_edge,
+        });
+        let expanded = self.expanded_field();
         let settings = self.settings_snapshot();
         let appearance_open = settings.is_some();
         let show_fix = self.brand.as_ref().is_some_and(|view| {
@@ -6144,8 +6427,7 @@ impl Render for Shell {
                 .iter()
                 .any(|line| line == "Fix in dd_wcag")
         });
-        let mode_label = self.theme.mode_label();
-        let theme_warning = self.theme.warning.clone();
+        let scrim: gpui::Hsla = gpui::rgba(0x00000080).into();
         let filter = self.filter.clone();
         let welcome_index = self.welcome_index;
         let sidebar_index = self.sidebar_index;
@@ -6366,51 +6648,23 @@ impl Render for Shell {
                     secondary,
                 ))
             })
-            .when(show_reveal, |row| {
-                row.child(
-                    Button::new("reveal-export")
-                        .label("Reveal")
-                        .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
-                            if let Some(path) = shell.export_reveal.clone() {
-                                shell.revealed = Some(path.clone());
-                                if shell.quit_runtime {
-                                    let _ = std::process::Command::new("xdg-open")
-                                        .arg(&path)
-                                        .stdin(std::process::Stdio::null())
-                                        .stdout(std::process::Stdio::null())
-                                        .stderr(std::process::Stdio::null())
-                                        .spawn();
-                                }
-                            }
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(browser_fallback, |row| {
-                row.child(
-                    Button::new("open-in-browser")
-                        .label("Open in browser")
-                        .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
-                            if let Some(url) = shell.browser_urls.last().cloned() {
-                                shell.launch_browser(&url);
-                            }
-                            shell.browser_fallback = false;
-                            cx.notify();
-                        })),
-                )
-            })
             .when(new_site_open, |row| {
                 row.child(animate_enter(
                     new_site_sheet(
                         cx,
                         &folder_value,
+                        &project_value,
+                        new_site_field,
                         &slug,
                         new_site_error.as_deref(),
                         create_enabled,
                         panel,
                         border,
+                        border_active,
                         secondary,
+                        placeholder,
                         text,
+                        input,
                         outlined,
                         accent,
                         raised,
@@ -6459,36 +6713,81 @@ impl Render for Shell {
                     secondary,
                 ))
             })
-            .children(
-                toasts
-                    .into_iter()
-                    .map(|toast| notice_view(toast, panel, border)),
-            )
-            .when(!preview_note.is_empty(), |row| {
-                row.child(div().px(px(12.0)).child(preview_note.clone()))
-            })
-            .when(!phase5.is_empty() && !appearance_open, |row| {
-                let panel = phase5_panel(
+            .child(overlays::toast_stack(
+                cx,
+                &toasts,
+                &sticky,
+                &preview_note,
+                panel,
+                border,
+                text,
+                secondary,
+            ))
+            .when(palette_query.is_some(), |row| {
+                row.child(overlays::palette_overlay(
                     cx,
-                    &phase5,
+                    palette_query.as_deref().unwrap_or(""),
+                    &palette_rows,
                     show_fix,
                     panel,
                     border,
-                    secondary,
                     text,
-                    metrics.palette_inset,
-                );
-                let open = motion.is_some_and(|(id, _, _, _)| id == "popover-open");
-                row.child(animate_enter(panel, open, motion))
+                    secondary,
+                    selected,
+                    scrim,
+                ))
             })
-            .child(div().px(px(12.0)).text_color(placeholder).child(mode_label))
-            .when(theme_warning.is_some(), |row| {
-                row.child(
-                    div()
-                        .px(px(12.0))
-                        .text_color(secondary)
-                        .child(theme_warning.clone().unwrap_or_default()),
-                )
+            .when(find_query.is_some(), |row| {
+                row.child(overlays::find_overlay(
+                    cx,
+                    find_query.as_deref().unwrap_or(""),
+                    &find_rows,
+                    panel,
+                    border,
+                    text,
+                    secondary,
+                    selected,
+                    scrim,
+                ))
+            })
+            .when(insert_open, |row| {
+                row.child(overlays::insert_overlay(
+                    cx,
+                    &insert_query,
+                    &insert_rows,
+                    &insert_footer,
+                    panel,
+                    border,
+                    text,
+                    secondary,
+                    selected,
+                    scrim,
+                ))
+            })
+            .when(rename_title.is_some(), |row| {
+                row.child(overlays::rename_overlay(
+                    cx,
+                    rename_title.as_deref().unwrap_or(""),
+                    panel,
+                    border,
+                    border_active,
+                    text,
+                    secondary,
+                    input,
+                    scrim,
+                ))
+            })
+            .when(shrink_offer.is_some(), |row| {
+                let offer = shrink_offer.clone().unwrap();
+                row.child(overlays::shrink_overlay(
+                    cx, &offer, panel, border, text, secondary, scrim,
+                ))
+            })
+            .when(expanded.is_some(), |row| {
+                let field = expanded.clone().unwrap();
+                row.child(overlays::expanded_overlay(
+                    cx, &field, panel, border, text, secondary, input, scrim,
+                ))
             })
             .when(appearance_open, |row| {
                 row.child(settings_panel(
@@ -6553,18 +6852,20 @@ fn title_bar(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon_button(
-                    cx,
-                    "toggle-sidebar",
-                    "▤",
-                    icon,
-                    sidebar_tip,
-                    |shell, window, cx| {
-                        let width = f32::from(window.viewport_size().width);
-                        shell.toggle_sidebar(width);
-                        cx.notify();
-                    },
-                ))
+                .when(editor, |row| {
+                    row.child(icon_button(
+                        cx,
+                        "toggle-sidebar",
+                        "▤",
+                        icon,
+                        sidebar_tip,
+                        |shell, window, cx| {
+                            let width = f32::from(window.viewport_size().width);
+                            shell.toggle_sidebar(width);
+                            cx.notify();
+                        },
+                    ))
+                })
                 .child(
                     div()
                         .id("site-switcher")
@@ -6609,6 +6910,16 @@ fn title_bar(
                 .gap(px(8.0))
                 .when(editor, |row| {
                     row.child(
+                        div().debug_selector(|| "export-site".to_string()).child(
+                            Button::new("export-site")
+                                .label("Export")
+                                .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                                    shell.begin_export();
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
                         Button::new("preview-site")
                             .label("Preview")
                             .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
@@ -6643,6 +6954,7 @@ fn icon_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
@@ -6669,6 +6981,7 @@ fn title_search(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id("title-search")
+        .debug_selector(|| "title-search".to_string())
         .w(px(240.0))
         .h(px(24.0))
         .flex_shrink_0()
@@ -6681,7 +6994,7 @@ fn title_search(
         .bg(input)
         .border_1()
         .border_color(border)
-        .child(div().text_color(placeholder).child("Search pages…"))
+        .child(div().text_color(placeholder).child("Run a command…"))
         .child(
             div()
                 .text_color(secondary)
@@ -6776,44 +7089,6 @@ fn animate_enter(
         move |this, delta| this.opacity(delta).mt(px(slide * (1.0 - delta))),
     )
     .into_any_element()
-}
-
-fn phase5_panel(
-    cx: &mut Context<Shell>,
-    lines: &[String],
-    show_fix: bool,
-    panel: gpui::Hsla,
-    border: gpui::Hsla,
-    secondary: gpui::Hsla,
-    text: gpui::Hsla,
-    inset: f32,
-) -> gpui::Div {
-    div()
-        .w(px(680.0))
-        .p(px(inset))
-        .bg(panel)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .children(
-            lines
-                .iter()
-                .cloned()
-                .map(|line| div().text_color(text).child(line)),
-        )
-        .when(show_fix, |col| {
-            col.child(
-                Button::new("fix-wcag")
-                    .label("Fix in dd_wcag")
-                    .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
-                        shell.fix_brand();
-                        cx.notify();
-                    })),
-            )
-        })
-        .text_color(secondary)
 }
 
 fn settings_line(line: String, color: gpui::Hsla) -> gpui::Div {
@@ -8176,31 +8451,6 @@ fn issues_drawer(
                         }))
                 }))
         })
-}
-
-fn notice_view(notice: Notice, panel: gpui::Hsla, border: gpui::Hsla) -> gpui::Div {
-    match notice {
-        Notice::Text(text) => div()
-            .px(px(12.0))
-            .py(px(8.0))
-            .bg(panel)
-            .border_1()
-            .border_color(border)
-            .child(text),
-        Notice::ExportRun(card) => div()
-            .w(px(card.width_px))
-            .px(px(12.0))
-            .py(px(8.0))
-            .bg(panel)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(card.title)
-            .child(card.sentence)
-            .child(div().h(px(4.0)).w_full().child(card.bar)),
-    }
 }
 
 fn path_sheet_view(
@@ -9992,6 +10242,7 @@ fn status_bar(
     let (lead, close, quit) = footer_tokens(width, settings_open);
     let show_context = !settings_open && !footer_narrow(width);
     div()
+        .debug_selector(|| "status-bar".to_string())
         .h(px(height))
         .px(px(12.0))
         .flex()
@@ -10059,16 +10310,76 @@ fn status_bar(
         .child(div().id("footer-quit").text_color(secondary).child(quit))
 }
 
+fn new_site_field_box(
+    cx: &mut Context<Shell>,
+    id: &'static str,
+    selector: &'static str,
+    label: &'static str,
+    value: &str,
+    focused: bool,
+    which: u8,
+    border: gpui::Hsla,
+    border_active: gpui::Hsla,
+    input: gpui::Hsla,
+    text: gpui::Hsla,
+    placeholder: gpui::Hsla,
+) -> gpui::Stateful<gpui::Div> {
+    let shown = if value.is_empty() {
+        " ".to_string()
+    } else {
+        value.to_string()
+    };
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .w_full()
+        .px(px(8.0))
+        .py(px(6.0))
+        .bg(input)
+        .border_1()
+        .border_color(if focused { border_active } else { border })
+        .rounded(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(placeholder)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .text_color(if value.is_empty() { placeholder } else { text })
+                .child(shown)
+                .when(focused, |row| {
+                    row.child(div().ml(px(1.0)).w(px(1.0)).h(px(16.0)).bg(text))
+                }),
+        )
+        .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+            shell.focus_new_site_field(which);
+            shell.refocus(window, cx);
+            cx.notify();
+        }))
+}
+
 fn new_site_sheet(
     cx: &mut Context<Shell>,
     folder: &str,
+    project: &str,
+    field: u8,
     slug: &str,
     error: Option<&str>,
     create_enabled: bool,
     panel: gpui::Hsla,
     border: gpui::Hsla,
+    border_active: gpui::Hsla,
     secondary: gpui::Hsla,
-    _text: gpui::Hsla,
+    placeholder: gpui::Hsla,
+    text: gpui::Hsla,
+    input: gpui::Hsla,
     outlined: bool,
     accent: gpui::Hsla,
     raised: gpui::Hsla,
@@ -10096,7 +10407,20 @@ fn new_site_sheet(
                 .gap(px(8.0))
                 .child(div().child("New site"))
                 .child(div().text_color(secondary).child("Ctrl Shift N"))
-                .child(div().child(format!("Folder {folder}")))
+                .child(new_site_field_box(
+                    cx,
+                    "new-site-folder",
+                    "new-site-folder",
+                    "Folder",
+                    folder,
+                    field == 0,
+                    0,
+                    border,
+                    border_active,
+                    input,
+                    text,
+                    placeholder,
+                ))
                 .child(
                     Button::new("browse-folder")
                         .label("Browse…")
@@ -10105,7 +10429,20 @@ fn new_site_sheet(
                             cx.notify();
                         })),
                 )
-                .child(div().child("Project name"))
+                .child(new_site_field_box(
+                    cx,
+                    "new-site-project",
+                    "new-site-project",
+                    "Project name",
+                    project,
+                    field == 1,
+                    1,
+                    border,
+                    border_active,
+                    input,
+                    text,
+                    placeholder,
+                ))
                 .child(div().text_color(secondary).child(format!("Slug: {slug}")))
                 .child(div().text_color(secondary).child(
                     "Creates site.json and the starter kit (Gruntfile.js, package.json, .lando.yml, .ddev/config.yaml, source/, templates).",

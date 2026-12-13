@@ -1,0 +1,19 @@
+//! Floating overlays. The shell stays the coordinator and calls these views.
+//!
+//! Command palette, Find, insert, rename, shrink, expanded markdown, and
+//! toasts paint in an absolute layer so the editor footer does not move.
+
+mod command_palette;
+mod insert_component;
+mod notifications;
+
+pub(crate) use command_palette::{FindRow, PaletteRow, find_overlay, palette_overlay};
+pub(crate) use insert_component::{
+    ExpandedField, InsertRow, ShrinkOfferView, expanded_overlay, insert_overlay, rename_overlay,
+    shrink_overlay,
+};
+#[cfg(test)]
+pub(crate) use notifications::TOAST_TTL;
+pub(crate) use notifications::{
+    LiveNotice, Notice, StickyAction, StickyKind, prune_expired, push_notice, toast_stack,
+};
