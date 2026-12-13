@@ -370,6 +370,23 @@ impl Document {
         );
         Ok(())
     }
+
+    /// Replace the open site with one saved revision. The current site is kept
+    /// in the revision list first.
+    pub fn restore_revision(&mut self, id: &str) -> anyhow::Result<()> {
+        dd_siteforge_core::revisions::remember_site(&self.path, &self.site)?;
+        let site = dd_siteforge_core::revisions::load_revision(&self.path, id)?;
+        save_site(&self.path, &site)?;
+        let (site, hash) = load_site_with_hash(&self.path)?;
+        let label = dd_siteforge_core::revisions::list_revisions(&self.path)
+            .into_iter()
+            .find(|revision| revision.id == id)
+            .map(|revision| revision.label)
+            .unwrap_or_else(|| id.to_string());
+        self.site = site;
+        self.note_saved(hash, format!("Restored {label}."));
+        Ok(())
+    }
 }
 
 fn file_mtime(path: &std::path::Path) -> SystemTime {

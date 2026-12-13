@@ -589,6 +589,51 @@ fn export_completion_lists_counts_and_a_broken_link(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn revision_history_restores_one_snapshot_after_confirm(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        assert!(shell.focus_field_id("parent_title"));
+        assert!(shell.set_field_value("parent_title", "First title"));
+        shell.handle_key("ctrl-s");
+        shell.drain_background();
+        shell.focus_inspector();
+        assert!(shell.focus_field_id("parent_title"));
+        assert!(shell.set_field_value("parent_title", "Second title"));
+        shell.handle_key("ctrl-s");
+        shell.drain_background();
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("open-history").is_some());
+    click_selector(&mut visual, "open-history");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("Revision history"), "{text}");
+        assert_eq!(text.matches("revision:").count(), 2, "{text}");
+        assert!(text.contains("Second title"), "{text}");
+    });
+    assert!(visual.debug_bounds("history-overlay").is_some());
+    click_selector(&mut visual, "history-row-1");
+    click_selector(&mut visual, "history-restore");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("Replace the open site?"), "{text}");
+        assert!(text.contains("Second title"), "{text}");
+        assert!(text.contains("This overwrites site.json"), "{text}");
+    });
+    click_selector(&mut visual, "history-replace");
+    assert!(visual.debug_bounds("history-overlay").is_none());
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("First title"), "{text}");
+        assert!(!text.contains("Second title"), "{text}");
+        assert!(text.contains("Restored "), "{text}");
+    });
+}
+
+#[gpui::test]
 fn palette_holds_init_and_f2_opens_appearance(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("site.json");

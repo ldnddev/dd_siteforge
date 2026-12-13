@@ -27,6 +27,7 @@ pub mod og_image;
 pub mod paste;
 pub mod paths;
 pub mod renderer;
+pub mod revisions;
 pub mod scaffold;
 pub mod search_index;
 pub mod serve;

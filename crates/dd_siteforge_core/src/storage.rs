@@ -96,6 +96,7 @@ pub fn checkpoint_site<P: AsRef<Path>>(
         let backup = checkpoint_path(path);
         fs::copy(path, &backup)
             .with_context(|| format!("failed to write checkpoint '{}'", backup.display()))?;
+        crate::revisions::record_saved_file(path)?;
     }
     Ok(saved)
 }
@@ -108,6 +109,7 @@ pub fn checkpoint_overwriting<P: AsRef<Path>>(path: P, site: &Site) -> anyhow::R
     let backup = checkpoint_path(path);
     fs::copy(path, &backup)
         .with_context(|| format!("failed to write checkpoint '{}'", backup.display()))?;
+    crate::revisions::record_saved_file(path)?;
     Ok(ContentHash::of(json.as_bytes()))
 }
 

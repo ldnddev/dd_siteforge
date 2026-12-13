@@ -4,12 +4,14 @@
 //! toasts paint in an absolute layer so the editor footer does not move.
 
 mod command_palette;
+mod history;
 mod insert_component;
 mod media;
 mod notifications;
 mod sections;
 
 pub(crate) use command_palette::{FindRow, PaletteRow, find_overlay, palette_overlay};
+pub(crate) use history::{HistoryRow, history_overlay};
 pub(crate) use insert_component::{
     ExpandedField, InsertRow, ShrinkOfferView, expanded_overlay, insert_overlay, rename_overlay,
     shrink_overlay,

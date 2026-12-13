@@ -286,6 +286,10 @@ pub struct Shell {
     /// Saved-section library is open.
     sections_open: bool,
     sections_index: usize,
+    /// Revision list is open. Confirm asks before a restore replaces the site.
+    history_open: bool,
+    history_index: usize,
+    history_confirm: bool,
     shrink: Option<ShrinkOffer>,
     drag_arm: Option<Target>,
     last_theme_check: Instant,
@@ -450,6 +454,9 @@ impl Shell {
             media_replace: None,
             sections_open: false,
             sections_index: 0,
+            history_open: false,
+            history_index: 0,
+            history_confirm: false,
             shrink: None,
             drag_arm: None,
             last_theme_check: Instant::now(),
@@ -1145,6 +1152,7 @@ impl Shell {
                             lines.push(back.clone());
                         }
                     }
+                    lines.push("History".to_string());
                     lines.push(status_meta(&doc.site, &self.region, self.page_index));
                     lines.push(format!("Issues {}", self.issue_count()));
                     lines.push(format!(
@@ -1364,6 +1372,30 @@ impl Shell {
                 }
             }
         }
+        if self.history_open {
+            if self.history_confirm {
+                lines.push("Replace the open site?".to_string());
+                lines.push("This overwrites site.json.".to_string());
+            } else {
+                lines.push("Revision history".to_string());
+                lines.push("Ctrl+S keeps a snapshot. Restore replaces the open site.".to_string());
+            }
+            let revisions = self.revisions();
+            let selected = if revisions.is_empty() {
+                0
+            } else {
+                self.history_index.min(revisions.len() - 1)
+            };
+            for (index, revision) in revisions.iter().enumerate() {
+                lines.push(format!("revision:{}", revision.label));
+                if index == selected {
+                    lines.push(format!("revision-selected:{}", revision.label));
+                }
+            }
+            if revisions.is_empty() {
+                lines.push("No saved revisions yet.".to_string());
+            }
+        }
         if let Some(title) = &self.rename {
             lines.push("Rename page. Edit and press Enter.".to_string());
             lines.push(title.clone());
@@ -1544,6 +1576,10 @@ impl Shell {
             if key == "escape" {
                 self.export_done = None;
             }
+            return;
+        }
+        if self.history_open {
+            self.history_key(&key);
             return;
         }
         if self.issues_keys && self.key_issues(&key) {
@@ -4338,6 +4374,7 @@ impl Shell {
             || self.restore_open
             || self.export_failure.is_some()
             || self.export_done.is_some()
+            || self.history_open
             || self.switcher
             || self.template_open
             || self.issues_keys
@@ -4886,6 +4923,7 @@ impl Shell {
             || self.path_sheet.is_some()
             || self.export_failure.is_some()
             || self.export_done.is_some()
+            || self.history_open
             || self.issues_keys
             || self.shrink.is_some()
             || self.rename.is_some()
@@ -6332,6 +6370,103 @@ impl Shell {
         }
     }
 
+    fn revisions(&self) -> Vec<dd_siteforge_core::revisions::Revision> {
+        self.document
+            .as_ref()
+            .map(|doc| dd_siteforge_core::revisions::list_revisions(&doc.path))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn dismiss_history(&mut self) {
+        self.history_open = false;
+        self.history_confirm = false;
+    }
+
+    pub(crate) fn choose_history_row(&mut self, index: usize) {
+        self.history_index = index;
+        self.history_confirm = false;
+    }
+
+    fn open_history(&mut self) {
+        self.history_open = true;
+        self.history_index = 0;
+        self.history_confirm = false;
+    }
+
+    pub(crate) fn ask_history_restore(&mut self) {
+        if self.revisions().is_empty() {
+            self.toast("No saved revision.");
+            return;
+        }
+        self.history_confirm = true;
+    }
+
+    pub(crate) fn cancel_history_confirm(&mut self) {
+        self.history_confirm = false;
+    }
+
+    pub(crate) fn confirm_history_restore(&mut self) {
+        if !self.project_draft_for_write(true) {
+            return;
+        }
+        let revisions = self.revisions();
+        let Some(revision) = revisions.get(if revisions.is_empty() {
+            0
+        } else {
+            self.history_index.min(revisions.len() - 1)
+        }) else {
+            self.toast("No saved revision.");
+            return;
+        };
+        let id = revision.id.clone();
+        let restored = {
+            let Some(doc) = self.document.as_mut() else {
+                return;
+            };
+            doc.restore_revision(&id)
+        };
+        match restored {
+            Ok(()) => {
+                self.edit = GuiEdit::new();
+                self.history_open = false;
+                self.history_confirm = false;
+                self.zone = Zone::Outline;
+                self.enum_open = None;
+                self.page_index = 0;
+                self.region = SideTarget::Page(0);
+                self.target = Target::PageHead;
+                self.outline_index = 0;
+                self.tab = None;
+                self.sync_selection_indices();
+                self.take_notice();
+            }
+            Err(err) => self.toast(err.to_string()),
+        }
+    }
+
+    fn history_key(&mut self, key: &str) {
+        if self.history_confirm {
+            match key {
+                "escape" => self.cancel_history_confirm(),
+                "enter" => self.confirm_history_restore(),
+                _ => {}
+            }
+            return;
+        }
+        let len = self.revisions().len();
+        let move_up = key == "up" || (key == "k" && self.settings.vim_keys);
+        let move_down = key == "down" || (key == "j" && self.settings.vim_keys);
+        if key == "escape" {
+            self.dismiss_history();
+        } else if move_up && self.history_index > 0 {
+            self.history_index -= 1;
+        } else if move_down && len > 0 && self.history_index + 1 < len {
+            self.history_index += 1;
+        } else if key == "enter" {
+            self.ask_history_restore();
+        }
+    }
+
     fn media_index_clamped(&self, len: usize) -> usize {
         if len == 0 {
             0
@@ -7628,6 +7763,33 @@ impl Render for Shell {
         } else {
             Vec::new()
         };
+        let history_open = self.history_open;
+        let history_confirm = self.history_confirm;
+        let history_rows: Vec<overlays::HistoryRow> = if history_open {
+            let revisions = self.revisions();
+            let len = revisions.len();
+            let picked = if len == 0 {
+                0
+            } else {
+                self.history_index.min(len - 1)
+            };
+            revisions
+                .into_iter()
+                .enumerate()
+                .map(|(index, revision)| overlays::HistoryRow {
+                    index,
+                    label: revision.label,
+                    selected: index == picked,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let history_label = history_rows
+            .iter()
+            .find(|row| row.selected)
+            .map(|row| row.label.clone())
+            .unwrap_or_else(|| "the selected revision".to_string());
         let (media_rows, media_uses) = if media_open {
             let files = self.media_files();
             let selected = self.media_index_clamped(files.len());
@@ -8046,6 +8208,20 @@ impl Render for Shell {
                 row.child(overlays::sections_overlay(
                     cx,
                     &section_rows,
+                    panel,
+                    border,
+                    text,
+                    secondary,
+                    selected,
+                    scrim,
+                ))
+            })
+            .when(history_open, |row| {
+                row.child(overlays::history_overlay(
+                    cx,
+                    &history_rows,
+                    history_confirm,
+                    &history_label,
                     panel,
                     border,
                     text,
@@ -12066,6 +12242,18 @@ fn status_bar(
                     })),
             )
             .child(div().text_color(secondary).child(meta.to_string()))
+            .child(
+                div()
+                    .id("open-history")
+                    .debug_selector(|| "open-history".to_string())
+                    .text_color(secondary)
+                    .child("History")
+                    .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                        shell.open_history();
+                        shell.refocus(window, cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .id("build-indicator")
