@@ -7,6 +7,7 @@ mod command_palette;
 mod insert_component;
 mod media;
 mod notifications;
+mod sections;
 
 pub(crate) use command_palette::{FindRow, PaletteRow, find_overlay, palette_overlay};
 pub(crate) use insert_component::{
@@ -19,3 +20,4 @@ pub(crate) use notifications::TOAST_TTL;
 pub(crate) use notifications::{
     LiveNotice, Notice, StickyAction, StickyKind, prune_expired, push_notice, toast_stack,
 };
+pub(crate) use sections::{SectionCopyRow, sections_overlay};

@@ -283,6 +283,9 @@ pub struct Shell {
     media_index: usize,
     /// Library file waiting for a replacement picked from disk.
     media_replace: Option<String>,
+    /// Saved-section library is open.
+    sections_open: bool,
+    sections_index: usize,
     shrink: Option<ShrinkOffer>,
     drag_arm: Option<Target>,
     last_theme_check: Instant,
@@ -444,6 +447,8 @@ impl Shell {
             media_field: None,
             media_index: 0,
             media_replace: None,
+            sections_open: false,
+            sections_index: 0,
             shrink: None,
             drag_arm: None,
             last_theme_check: Instant::now(),
@@ -1314,6 +1319,24 @@ impl Shell {
                         for place in &file.uses {
                             lines.push(format!("media-where:{place}"));
                         }
+                    }
+                }
+            }
+        }
+        if self.sections_open {
+            lines.push("Saved sections".to_string());
+            lines.push("Insert puts an independent copy on this page.".to_string());
+            if let Some(doc) = &self.document {
+                let len = doc.site.section_library.len();
+                let selected = if len == 0 {
+                    0
+                } else {
+                    self.sections_index.min(len - 1)
+                };
+                for (index, item) in doc.site.section_library.iter().enumerate() {
+                    lines.push(format!("section-copy:{}", item.name));
+                    if index == selected {
+                        lines.push(format!("section-selected:{}", item.name));
                     }
                 }
             }
@@ -4441,6 +4464,10 @@ impl Shell {
             self.media_key(key);
             return true;
         }
+        if self.sections_open {
+            self.sections_key(key);
+            return true;
+        }
         match key {
             "ctrl-z" => {
                 self.undo_edit();
@@ -6162,6 +6189,114 @@ impl Shell {
         }
     }
 
+    pub(crate) fn dismiss_sections(&mut self) {
+        self.sections_open = false;
+    }
+
+    pub(crate) fn choose_section_row(&mut self, index: usize) {
+        self.sections_index = index;
+    }
+
+    fn open_sections(&mut self) {
+        self.sections_open = true;
+        self.sections_index = 0;
+    }
+
+    fn save_current_section(&mut self) {
+        let Target::Section(node) = self.target else {
+            return;
+        };
+        if !self.project_draft_for_write(true) {
+            return;
+        }
+        let page = self.page_index;
+        let saved = {
+            let Some(doc) = self.document.as_mut() else {
+                return;
+            };
+            let result = dd_siteforge_core::edits::save_section_copy(&mut doc.site, page, node);
+            if result.is_ok() {
+                doc.mark_dirty();
+            }
+            result
+        };
+        match saved {
+            Ok(name) => self.toast(format!("Saved section {name}")),
+            Err(message) => self.toast(message),
+        }
+    }
+
+    pub(crate) fn insert_selected_section_copy(&mut self) {
+        if !self.project_draft_for_write(true) {
+            return;
+        }
+        let after = match self.target {
+            Target::Hero(node)
+            | Target::Section(node)
+            | Target::Column { node, .. }
+            | Target::Component { node, .. }
+            | Target::CardItem { node, .. } => Some(node),
+            _ => None,
+        };
+        let page = self.page_index;
+        let picked = self.sections_index;
+        let len = self
+            .document
+            .as_ref()
+            .map(|doc| doc.site.section_library.len())
+            .unwrap_or(0);
+        if len == 0 {
+            self.toast("No saved section.");
+            return;
+        }
+        self.leave_draft();
+        let library_index = picked.min(len - 1);
+        let inserted = {
+            let Some(doc) = self.document.as_mut() else {
+                return;
+            };
+            let result = dd_siteforge_core::edits::insert_section_copy(
+                &mut doc.site,
+                page,
+                after,
+                library_index,
+            );
+            if result.is_ok() {
+                doc.mark_dirty();
+            }
+            result
+        };
+        match inserted {
+            Ok((idx, name)) => {
+                self.target = Target::Section(idx);
+                self.sections_open = false;
+                self.sync_selection_indices();
+                self.sync_follow();
+                self.toast(format!("Inserted a copy of {name}"));
+            }
+            Err(message) => self.toast(message),
+        }
+    }
+
+    fn sections_key(&mut self, key: &str) {
+        let len = self
+            .document
+            .as_ref()
+            .map(|doc| doc.site.section_library.len())
+            .unwrap_or(0);
+        let move_up = key == "up" || (key == "k" && self.settings.vim_keys);
+        let move_down = key == "down" || (key == "j" && self.settings.vim_keys);
+        if key == "escape" {
+            self.dismiss_sections();
+        } else if move_up && self.sections_index > 0 {
+            self.sections_index -= 1;
+        } else if move_down && len > 0 && self.sections_index + 1 < len {
+            self.sections_index += 1;
+        } else if key == "enter" {
+            self.insert_selected_section_copy();
+        }
+    }
+
     fn media_index_clamped(&self, len: usize) -> usize {
         if len == 0 {
             0
@@ -7430,6 +7565,32 @@ impl Render for Shell {
             ("", Vec::new())
         };
         let media_open = self.media_field.is_some();
+        let sections_open = self.sections_open;
+        let section_rows: Vec<overlays::SectionCopyRow> = if sections_open {
+            self.document
+                .as_ref()
+                .map(|doc| {
+                    let len = doc.site.section_library.len();
+                    let selected = if len == 0 {
+                        0
+                    } else {
+                        self.sections_index.min(len - 1)
+                    };
+                    doc.site
+                        .section_library
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| overlays::SectionCopyRow {
+                            index,
+                            name: item.name.clone(),
+                            selected: index == selected,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let (media_rows, media_uses) = if media_open {
             let files = self.media_files();
             let selected = self.media_index_clamped(files.len());
@@ -7826,6 +7987,18 @@ impl Render for Shell {
                     cx,
                     &media_rows,
                     &media_uses,
+                    panel,
+                    border,
+                    text,
+                    secondary,
+                    selected,
+                    scrim,
+                ))
+            })
+            .when(sections_open, |row| {
+                row.child(overlays::sections_overlay(
+                    cx,
+                    &section_rows,
                     panel,
                     border,
                     text,
@@ -9417,6 +9590,7 @@ fn editor_body(
                 site_json.as_deref(),
                 image_drop.as_deref(),
                 page_open.as_deref(),
+                selected_target,
             ))
         });
     div()
@@ -10805,6 +10979,7 @@ fn inspector_view(
     site_json: Option<&Path>,
     image_drop: Option<&str>,
     page_open: Option<&str>,
+    selected_target: &Target,
 ) -> gpui::Stateful<gpui::Div> {
     let Some(view) = view else {
         return div().id("inspector-empty").w(px(360.0)).bg(panel);
@@ -10839,6 +11014,33 @@ fn inspector_view(
         .gap(px(metrics.pad_y))
         .child(div().text_color(secondary).child(view.breadcrumb.clone()))
         .child(view.title.clone())
+        .when(matches!(selected_target, Target::Section(_)), |col| {
+            col.child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("save-section")
+                            .label("Save section")
+                            .debug_selector(|| "save-section".to_string())
+                            .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                shell.save_current_section();
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("open-sections")
+                            .label("Sections")
+                            .debug_selector(|| "open-sections".to_string())
+                            .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                shell.open_sections();
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
         .when(view.tabs.len() > 1, |col| {
             col.child(
                 div()

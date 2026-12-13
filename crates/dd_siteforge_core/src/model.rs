@@ -59,6 +59,16 @@ pub struct Site {
         skip_serializing_if = "is_default_twitter_card"
     )]
     pub default_twitter_card: TwitterCard,
+    /// Sections saved so a page can insert an independent copy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_library: Vec<SavedSection>,
+}
+
+/// A section snapshot. Inserting it clones the section onto a page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSection {
+    pub name: String,
+    pub section: DdSection,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -1883,6 +1893,7 @@ impl Site {
             default_og_image_width: default_og_image_width(),
             default_og_image_height: default_og_image_height(),
             default_twitter_card: default_twitter_card(),
+            section_library: Vec::new(),
             pages: vec![Page {
                 id: "page-home".to_string(),
                 slug: "index".to_string(),

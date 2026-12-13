@@ -6,7 +6,8 @@
 use crate::component_kind::ComponentKind;
 use crate::model::{
     CtaTarget, DdHero, DdSection, HeroCopyPosition, HeroImageClass, Media, PageNode, SalAnimation,
-    SectionClass, SectionColumn, SectionItemBoxClass, Site, next_column_id,
+    SavedSection, SectionClass, SectionColumn, SectionItemBoxClass, Site, next_column_id,
+    rehome_column_id,
 };
 
 /// Give a section its first column when the list is empty.
@@ -324,6 +325,79 @@ pub fn insert_page_section(
     Ok(idx)
 }
 
+/// Store an independent snapshot of a page section.
+pub fn save_section_copy(site: &mut Site, page: usize, node: usize) -> Result<String, String> {
+    let section = {
+        let page = site.pages.get(page).ok_or_else(|| "No page.".to_string())?;
+        match page.nodes.get(node) {
+            Some(PageNode::Section(section)) => section.clone(),
+            _ => return Err("That row is not a section.".to_string()),
+        }
+    };
+    let base = section
+        .section_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(section.id.as_str());
+    let name = unique_section_name(&site.section_library, base);
+    site.section_library.push(SavedSection {
+        name: name.clone(),
+        section,
+    });
+    Ok(name)
+}
+
+/// Insert a saved section as a new page section. The copy gets its own id.
+pub fn insert_section_copy(
+    site: &mut Site,
+    page: usize,
+    after_node: Option<usize>,
+    library_index: usize,
+) -> Result<(usize, String), String> {
+    let saved = site
+        .section_library
+        .get(library_index)
+        .cloned()
+        .ok_or_else(|| "No saved section.".to_string())?;
+    let page = site
+        .pages
+        .get_mut(page)
+        .ok_or_else(|| "No page.".to_string())?;
+    let mut section = saved.section;
+    let old_id = section.id.clone();
+    section.id = next_section_id(&page.nodes);
+    for column in &mut section.columns {
+        column.id = rehome_column_id(&old_id, &section.id, &column.id);
+    }
+    let idx = after_node
+        .map(|value| value + 1)
+        .unwrap_or(page.nodes.len())
+        .min(page.nodes.len());
+    let name = saved.name;
+    page.nodes.insert(idx, PageNode::Section(section));
+    Ok((idx, name))
+}
+
+fn unique_section_name(library: &[SavedSection], base: &str) -> String {
+    let base = if base.trim().is_empty() {
+        "Section"
+    } else {
+        base.trim()
+    };
+    if library.iter().all(|item| item.name != base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} {n}");
+        if library.iter().all(|item| item.name != candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 pub fn place_header_alert(site: &mut Site) -> Result<(), String> {
     if site.header.alert.is_some() {
         return Err("Header already has a dd-alert. Delete it first.".to_string());
@@ -402,5 +476,31 @@ mod tests {
             section.columns[0].components[0],
             crate::model::SectionComponent::Oembed(_)
         ));
+    }
+
+    #[test]
+    fn saved_section_inserts_an_independent_copy() {
+        let mut site = Site::starter();
+        let name = save_section_copy(&mut site, 0, 1).unwrap();
+        assert_eq!(name, "Ready to publish?");
+        let PageNode::Section(original) = &mut site.pages[0].nodes[1] else {
+            panic!("section");
+        };
+        original.section_title = Some("Changed source".to_string());
+        let (index, inserted) = insert_section_copy(&mut site, 0, Some(1), 0).unwrap();
+        assert_eq!(inserted, "Ready to publish?");
+        assert_eq!(index, 2);
+        let PageNode::Section(copy) = &site.pages[0].nodes[2] else {
+            panic!("copy");
+        };
+        assert_eq!(copy.id, "section-2");
+        assert_eq!(copy.section_title.as_deref(), Some("Ready to publish?"));
+        assert_eq!(copy.columns[0].id, "section-2-column-1");
+        assert_eq!(
+            site.section_library[0].section.section_title.as_deref(),
+            Some("Ready to publish?")
+        );
+        let again = save_section_copy(&mut site, 0, 1).unwrap();
+        assert_eq!(again, "Changed source");
     }
 }

@@ -2433,6 +2433,51 @@ fn media_library_lists_uses_and_replaces_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn section_library_saves_and_inserts_an_independent_copy(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("DD-SECTION · SECTION-1");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("save-section").is_some());
+    assert!(visual.debug_bounds("open-sections").is_some());
+    click_selector(&mut visual, "save-section");
+    with_shell(handle, &mut visual, |shell| {
+        assert!(
+            shell
+                .visible_text()
+                .contains("Saved section Ready to publish?")
+        );
+    });
+    click_selector(&mut visual, "open-sections");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(
+            text.contains("section-selected:Ready to publish?"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Insert puts an independent copy on this page."),
+            "{text}"
+        );
+    });
+    assert!(visual.debug_bounds("sections-overlay").is_some());
+    click_selector(&mut visual, "section-insert");
+    assert!(visual.debug_bounds("sections-overlay").is_none());
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("DD-SECTION · SECTION-2"), "{text}");
+        assert!(text.contains("Ready to publish?"), "{text}");
+        assert!(
+            text.contains("Inserted a copy of Ready to publish?"),
+            "{text}"
+        );
+        assert!(!text.contains("section-selected:"), "{text}");
+    });
+}
+
+#[gpui::test]
 fn idle_tick_does_not_request_another_frame(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
