@@ -493,6 +493,63 @@ impl GuiEdit {
         Commit::ItemSaved
     }
 
+    /// Copy a valid draft onto `site` and leave the draft open.
+    ///
+    /// Save, preview, export, and quit use this so the focused field is part
+    /// of the bytes that hit disk. `commit` still closes the draft.
+    pub fn project_active(&mut self, site: &mut Site) -> Commit {
+        let Some(key) = self.active.clone() else {
+            return Commit::Applied;
+        };
+        let Some(draft) = self.drafts.get(&key).cloned() else {
+            return Commit::Applied;
+        };
+        if let Some(message) = required_message(&draft.state) {
+            self.mark_invalid(&key);
+            return Commit::Blocked(message);
+        }
+        let mut state = draft.state.clone();
+        for frame in draft.drill.iter().rev() {
+            let mut parent = frame.parent.clone();
+            if let Some(items) = parent.sub_state.get_mut(&frame.field_id) {
+                if frame.item_idx < items.len() {
+                    items[frame.item_idx] = state;
+                } else {
+                    items.push(state);
+                }
+            }
+            state = parent;
+            if let Some(message) = required_message(&state) {
+                self.mark_invalid(&key);
+                return Commit::Blocked(message);
+            }
+        }
+        match cursor::apply_edit_form_to_component(site, &draft.cursor, &state) {
+            Ok(()) => Commit::Applied,
+            Err(err) => Commit::Failed(format!("Save failed: {err}")),
+        }
+    }
+
+    fn mark_invalid(&mut self, key: &str) {
+        let Some(draft) = self.drafts.get_mut(key) else {
+            return;
+        };
+        let first = draft
+            .state
+            .empty_required_fields()
+            .first()
+            .map(|item| item.0);
+        draft.invalid = draft
+            .state
+            .empty_required_fields()
+            .into_iter()
+            .map(|(_, id, _)| id.to_string())
+            .collect();
+        if let Some(index) = first {
+            draft.state.focused_field = index;
+        }
+    }
+
     /// Commit a valid draft onto `site`. An invalid draft blocks the write.
     pub fn commit(&mut self, site: &mut Site) -> Commit {
         if self.active().is_some_and(|draft| !draft.drill.is_empty()) {

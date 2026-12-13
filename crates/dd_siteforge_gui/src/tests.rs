@@ -1745,3 +1745,114 @@ fn paste_inserts_the_whole_block_in_one_undo(cx: &mut TestAppContext) {
         assert!(shell.visible_text().contains("Hex: "));
     });
 }
+
+#[gpui::test]
+fn quit_must_save_or_prompt_for_active_inspector_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    save_site(&path, &Site::starter()).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path.clone())));
+    shell.update(cx, |shell, cx| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        assert!(shell.focus_field_id("parent_title"));
+        shell.testing_key_down(&block_key("Review123"), cx);
+        assert!(shell.focused_text().contains("Review123"));
+        assert!(
+            shell.visible_text().contains("Unsaved changes"),
+            "typing must mark the document unsaved"
+        );
+        shell.handle_key("ctrl-q");
+        shell.drain_background();
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !shell.quit || disk.contains("Review123"),
+            "quit accepted and text missing from disk"
+        );
+        assert!(
+            disk.contains("Review123"),
+            "reopen must recover the focused edit: {disk}"
+        );
+    });
+}
+
+#[gpui::test]
+fn undo_after_switch_cannot_restore_the_previous_site(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.json");
+    let path2 = dir.path().join("b.json");
+    let mut a = Site::starter();
+    a.name = "Alpha".to_owned();
+    let mut b = Site::starter();
+    b.name = "Beta".to_owned();
+    save_site(&path, &a).unwrap();
+    save_site(&path2, &b).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, _| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        assert!(shell.set_field_value("parent_title", "Shipped"));
+        shell.handle_key("ctrl-s");
+        shell.drain_background();
+        shell.choose_file(path2);
+        assert_eq!(shell.testing_site().unwrap().name, "Beta");
+        shell.handle_key("ctrl-z");
+        assert_eq!(
+            shell.testing_site().unwrap().name,
+            "Beta",
+            "cross-project undo"
+        );
+    });
+}
+
+#[gpui::test]
+fn second_save_while_write_in_flight_must_be_preserved_on_exit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    save_site(&path, &Site::starter()).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path.clone())));
+    shell.update(cx, |shell, _| {
+        for title in ["FirstTitle", "SecondTitle"] {
+            shell.select_outline_label("dd-hero");
+            shell.focus_inspector();
+            assert!(shell.set_field_value("parent_title", title));
+            shell.handle_key("ctrl-s");
+        }
+        shell.drain_background();
+        assert!(
+            serde_json::to_string(&shell.testing_site().unwrap())
+                .unwrap()
+                .contains("SecondTitle")
+        );
+        shell.handle_key("ctrl-q");
+        shell.drain_background();
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !shell.quit || disk.contains("SecondTitle"),
+            "second edit unsaved on exit: {disk}"
+        );
+        assert!(disk.contains("SecondTitle"), "{disk}");
+    });
+}
+
+#[gpui::test]
+fn export_must_include_active_title_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    let mut site = Site::starter();
+    site.export_dir = Some("web".into());
+    satisfy_local_images(dir.path(), &site);
+    save_site(&path, &site).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, cx| {
+        shell.select_outline_label("dd-hero");
+        shell.focus_inspector();
+        assert!(shell.focus_field_id("parent_title"));
+        shell.testing_key_down(&block_key("Review123"), cx);
+        assert!(shell.focused_text().contains("Review123"));
+        shell.handle_key("ctrl-e");
+        shell.drain_background();
+        let output = std::fs::read_to_string(dir.path().join("web/index.html")).unwrap();
+        assert!(output.contains("Review123"), "HTML is missing edit");
+    });
+}

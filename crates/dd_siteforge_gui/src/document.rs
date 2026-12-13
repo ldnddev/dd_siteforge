@@ -31,6 +31,9 @@ pub struct SaveJob {
     pub site: Site,
     pub hash: Option<ContentHash>,
     pub kind: SaveKind,
+    /// `Document::edits` when this snapshot was taken. A later edit keeps the
+    /// document dirty after this write finishes.
+    pub revision: u64,
 }
 
 pub fn run_job(job: &SaveJob) -> Result<SiteSave, String> {
@@ -197,6 +200,7 @@ impl Document {
             site: self.site.clone(),
             hash: self.hash,
             kind,
+            revision: self.edits,
         }
     }
 
@@ -204,37 +208,38 @@ impl Document {
         let Some(job) = self.take_autosave_job(now) else {
             return false;
         };
+        let revision = job.revision;
         let result = run_job(&job);
-        self.apply_job(job.kind, result, now);
+        self.apply_job(job.kind, result, now, revision);
         true
     }
 
     /// Apply a write that finished off the UI thread. `now` is the moment the
-    /// result arrived.
+    /// result arrived. `revision` is the edit count captured with the job.
     pub fn apply_job(
         &mut self,
         kind: SaveKind,
         result: Result<SiteSave, String>,
         now: Instant,
+        revision: u64,
     ) -> bool {
         self.saving = false;
         match kind {
-            SaveKind::Autosave => self.apply_autosave(result, now),
-            SaveKind::Checkpoint => self.apply_checkpoint(result),
-            SaveKind::Overwrite => self.apply_overwrite(result),
+            SaveKind::Autosave => self.apply_autosave(result, now, revision),
+            SaveKind::Checkpoint => self.apply_checkpoint(result, revision),
+            SaveKind::Overwrite => self.apply_overwrite(result, revision),
         }
     }
 
-    fn apply_autosave(&mut self, result: Result<SiteSave, String>, now: Instant) -> bool {
+    fn apply_autosave(
+        &mut self,
+        result: Result<SiteSave, String>,
+        now: Instant,
+        revision: u64,
+    ) -> bool {
         match result {
             Ok(SiteSave::Written { hash }) => {
-                self.hash = Some(hash);
-                self.dirty = false;
-                self.dirty_since = None;
-                self.save_error = None;
-                self.retry_after = None;
-                self.saved_at = SystemTime::now();
-                self.notice = Some("Saved".to_string());
+                self.finish_written(hash, revision, "Saved".to_string());
                 true
             }
             Ok(SiteSave::Conflict { .. }) => {
@@ -252,10 +257,10 @@ impl Document {
         }
     }
 
-    fn apply_checkpoint(&mut self, result: Result<SiteSave, String>) -> bool {
+    fn apply_checkpoint(&mut self, result: Result<SiteSave, String>, revision: u64) -> bool {
         match result {
             Ok(SiteSave::Written { hash }) => {
-                self.note_saved(hash, format!("Saved {}", self.path.display()));
+                self.finish_written(hash, revision, format!("Saved {}", self.path.display()));
                 true
             }
             Ok(SiteSave::Conflict { .. }) => {
@@ -271,10 +276,10 @@ impl Document {
         }
     }
 
-    fn apply_overwrite(&mut self, result: Result<SiteSave, String>) -> bool {
+    fn apply_overwrite(&mut self, result: Result<SiteSave, String>, revision: u64) -> bool {
         match result {
             Ok(SiteSave::Written { hash }) => {
-                self.note_saved(hash, format!("Saved {}", self.path.display()));
+                self.finish_written(hash, revision, format!("Saved {}", self.path.display()));
                 true
             }
             Ok(SiteSave::Conflict { .. }) => false,
@@ -303,8 +308,9 @@ impl Document {
             return self.keep_mine();
         }
         let job = self.prepare_job(SaveKind::Checkpoint);
+        let revision = job.revision;
         let result = run_job(&job);
-        self.apply_checkpoint(result)
+        self.apply_checkpoint(result, revision)
     }
 
     pub fn reload(&mut self) -> anyhow::Result<()> {
@@ -321,20 +327,30 @@ impl Document {
     #[cfg(test)]
     pub fn keep_mine(&mut self) -> bool {
         let job = self.prepare_job(SaveKind::Overwrite);
+        let revision = job.revision;
         let result = run_job(&job);
-        self.apply_overwrite(result)
+        self.apply_overwrite(result, revision)
     }
 
-    fn note_saved(&mut self, hash: ContentHash, notice: String) {
+    /// Record a successful write. The hash always advances, because the file
+    /// on disk is this snapshot. Dirty stays set when the user edited again
+    /// while the write was running.
+    fn finish_written(&mut self, hash: ContentHash, revision: u64, notice: String) {
         self.hash = Some(hash);
-        self.dirty = false;
-        self.dirty_since = None;
         self.conflict = false;
         self.saving = false;
         self.save_error = None;
         self.retry_after = None;
         self.saved_at = SystemTime::now();
-        self.notice = Some(notice);
+        if self.edits == revision {
+            self.dirty = false;
+            self.dirty_since = None;
+            self.notice = Some(notice);
+        }
+    }
+
+    fn note_saved(&mut self, hash: ContentHash, notice: String) {
+        self.finish_written(hash, self.edits, notice);
     }
 
     /// Replace `site.json` with the checkpoint bytes, parsed and written through

@@ -18,6 +18,8 @@ const PACKAGE_JSON: &str = include_str!("../../../package.json");
 const LANDO_YML: &str = include_str!("../../../.lando.yml");
 const DDEV_CONFIG: &str = include_str!("../../../.ddev/config.yaml");
 const IMAGES_GITKEEP: &[u8] = include_bytes!("../../../source/images/.gitkeep");
+const STARTER_HERO: &[u8] = include_bytes!("../../../source/images/hero.jpg");
+const STARTER_OG: &[u8] = include_bytes!("../../../source/images/og-default.png");
 
 #[derive(RustEmbed)]
 #[folder = "../../source/"]
@@ -138,6 +140,10 @@ fn bundled_files() -> BTreeMap<String, Vec<u8>> {
     files.insert(".lando.yml".into(), LANDO_YML.as_bytes().to_vec());
     files.insert(".ddev/config.yaml".into(), DDEV_CONFIG.as_bytes().to_vec());
     files.insert("source/images/.gitkeep".into(), IMAGES_GITKEEP.to_vec());
+    // The embed excludes images/* so author uploads are not baked in.
+    // The starter model references these two files, so they are seeded by name.
+    files.insert("source/images/hero.jpg".into(), STARTER_HERO.to_vec());
+    files.insert("source/images/og-default.png".into(), STARTER_OG.to_vec());
     for path in BundledSource::iter() {
         let rel = format!("source/{path}");
         if skip_rel(&rel) {
@@ -390,6 +396,13 @@ mod tests {
         assert!(report.written.iter().any(|p| p == ".ddev/config.yaml"));
         assert!(report.written.iter().any(|p| p == "source/js/main.js"));
         assert!(report.written.iter().any(|p| p == "source/images/.gitkeep"));
+        assert!(report.written.iter().any(|p| p == "source/images/hero.jpg"));
+        assert!(
+            report
+                .written
+                .iter()
+                .any(|p| p == "source/images/og-default.png")
+        );
         assert!(report.written.iter().any(|p| p.ends_with(".woff2")));
         assert!(
             !report
@@ -411,6 +424,28 @@ mod tests {
         let ddev = fs::read_to_string(root.join(".ddev/config.yaml")).unwrap();
         assert!(ddev.contains("name: acme-site"), "{ddev}");
 
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn starter_site_validates_and_exports_without_extra_files() {
+        let root = tmp("starter");
+        let report = seed(&root, Some("starter"), None, false);
+        assert!(report.written.iter().any(|p| p == "source/images/hero.jpg"));
+        assert!(
+            report
+                .written
+                .iter()
+                .any(|p| p == "source/images/og-default.png")
+        );
+        let mut site = crate::model::Site::starter();
+        site.export_dir = Some("web".into());
+        let errors = crate::validate::validate_site_with_root(&site, Some(&root));
+        assert!(errors.is_empty(), "{errors:?}");
+        let out = root.join("web");
+        crate::export::export_site(&site, &out, Some(&root)).unwrap();
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("Build with dd-framework"), "{html}");
         fs::remove_dir_all(&root).ok();
     }
 

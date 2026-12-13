@@ -341,6 +341,15 @@ pub struct Shell {
             Result<dd_siteforge_core::storage::SiteSave, String>,
         )>,
     >,
+    /// Path and revision of the write currently in `save_rx`.
+    save_path: Option<PathBuf>,
+    save_revision: u64,
+    /// A save that arrived while `save_rx` was still running.
+    pending_save: Option<SaveKind>,
+    /// Quit once the open document's latest revision is on disk.
+    quit_after_save: bool,
+    /// Why quit could not save the open draft. Shown in the quit dialog.
+    quit_block: Option<String>,
 }
 
 impl Shell {
@@ -463,6 +472,11 @@ impl Shell {
             motion_id: None,
             motion_gen: 0,
             save_rx: None,
+            save_path: None,
+            save_revision: 0,
+            pending_save: None,
+            quit_after_save: false,
+            quit_block: None,
         };
         if let Some(path) = opts.path {
             shell.open_site(&path);
@@ -521,6 +535,22 @@ impl Shell {
 
     fn enqueue_autosave(&mut self, now: Instant) {
         if self.save_rx.is_some() {
+            if self.document.as_ref().is_some_and(|doc| doc.dirty) {
+                self.remember_pending(SaveKind::Autosave);
+            }
+            return;
+        }
+        let due = self.document.as_ref().is_some_and(|doc| {
+            doc.dirty
+                && !doc.conflict
+                && doc
+                    .dirty_since
+                    .is_some_and(|since| now.duration_since(since) >= document::AUTOSAVE_AFTER)
+        });
+        if !due {
+            return;
+        }
+        if !self.project_draft_for_write(false) {
             return;
         }
         let Some(doc) = self.document.as_mut() else {
@@ -534,6 +564,7 @@ impl Shell {
 
     fn enqueue_save(&mut self, kind: SaveKind) {
         if self.save_rx.is_some() {
+            self.remember_pending(kind);
             return;
         }
         let Some(doc) = self.document.as_mut() else {
@@ -543,7 +574,18 @@ impl Shell {
         self.spawn_save(job);
     }
 
+    fn remember_pending(&mut self, kind: SaveKind) {
+        let current = self.pending_save.take();
+        self.pending_save = Some(match (current, kind) {
+            (Some(SaveKind::Overwrite), _) | (_, SaveKind::Overwrite) => SaveKind::Overwrite,
+            (Some(SaveKind::Checkpoint), _) | (_, SaveKind::Checkpoint) => SaveKind::Checkpoint,
+            _ => SaveKind::Autosave,
+        });
+    }
+
     fn spawn_save(&mut self, job: document::SaveJob) {
+        self.save_path = Some(job.path.clone());
+        self.save_revision = job.revision;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let kind = job.kind;
@@ -1528,6 +1570,12 @@ impl Shell {
                 );
                 self.toast(format!("Opened {}", doc.path.display()));
                 self.document = Some(doc);
+                self.edit = GuiEdit::new();
+                self.pending_save = None;
+                self.quit_after_save = false;
+                self.quit_block = None;
+                self.zone = Zone::Outline;
+                self.enum_open = None;
                 self.load_error = None;
                 self.screen = Screen::Editor;
                 self.new_site.open = false;
@@ -1910,33 +1958,43 @@ impl Shell {
     }
 
     fn request_quit(&mut self) {
-        if self.screen != Screen::Editor {
+        if self.screen != Screen::Editor || self.document.is_none() {
             self.quit_now();
             return;
         }
-        let Some(doc) = self.document.as_mut() else {
-            self.quit_now();
-            return;
-        };
-        if self.edit.has_invalid() || doc.phase() == SavePhase::Failed {
+        if !self.project_draft_for_write(true) {
             self.play("sheet-open");
             self.quit_dialog = true;
             return;
         }
-        if doc.dirty {
-            doc.dirty_since = Some(Instant::now() - crate::document::AUTOSAVE_AFTER);
-            doc.autosave(Instant::now());
-        }
-        if doc.phase() == SavePhase::Failed || doc.dirty {
+        let failed = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.phase() == SavePhase::Failed);
+        let dirty = self.document.as_ref().is_some_and(|doc| doc.dirty);
+        let busy = self.save_rx.is_some();
+        if failed && !busy {
             self.play("sheet-open");
             self.quit_dialog = true;
-        } else {
-            self.quit_now();
+            return;
         }
+        if dirty || busy {
+            self.quit_after_save = true;
+            if busy {
+                if dirty {
+                    self.remember_pending(SaveKind::Autosave);
+                }
+            } else {
+                self.enqueue_save(SaveKind::Autosave);
+            }
+            return;
+        }
+        self.quit_now();
     }
 
     pub fn confirm_quit(&mut self) {
         self.quit_dialog = false;
+        self.quit_after_save = false;
         self.quit_now();
     }
 
@@ -1953,6 +2011,9 @@ impl Shell {
     }
 
     fn quit_body(&self) -> String {
+        if let Some(message) = &self.quit_block {
+            return format!("{message} Quitting discards that edit.");
+        }
         let when = self
             .document
             .as_ref()
@@ -2048,23 +2109,25 @@ impl Shell {
         if self.screen != Screen::Editor {
             return;
         }
-        let Some(root) = self.site_root_of() else {
-            self.toast("Open a site.json to preview.");
-            return;
-        };
-        let Some(doc) = self.document.as_ref() else {
-            return;
-        };
-        let issues = validate_site_with_root(&doc.site, Some(&root));
-        if !issues.is_empty() {
-            self.validation = issues;
-            self.issues_open = true;
-            self.issues_health = false;
-            self.issues_index = 0;
-            self.issues_keys = true;
+        if !self.project_draft_for_write(true) {
+            self.show_saved_site_issues();
             return;
         }
-        match doc.site.export_dir.clone() {
+        if self.site_root_of().is_none() {
+            self.toast("Open a site.json to preview.");
+            return;
+        }
+        if self.document.is_none() {
+            return;
+        }
+        if self.show_saved_site_issues() {
+            return;
+        }
+        let export_dir = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.site.export_dir.clone());
+        match export_dir {
             Some(dir) if !dir.trim().is_empty() => self.start_export(dir, preview, false),
             _ => {
                 self.play("sheet-open");
@@ -2083,6 +2146,10 @@ impl Shell {
     fn start_export(&mut self, rel: String, preview: bool, refresh: bool) {
         if self.export_rx.is_some() {
             self.export_again = Some((rel, preview));
+            return;
+        }
+        if !self.project_draft_for_write(true) {
+            self.show_saved_site_issues();
             return;
         }
         let Some(doc) = self.document.as_ref() else {
@@ -2372,23 +2439,35 @@ impl Shell {
             match rx.try_recv() {
                 Ok((kind, result)) => {
                     self.save_rx = None;
-                    let refresh = self.preview_server.is_some() && kind == SaveKind::Autosave;
-                    if let Some(doc) = self.document.as_mut() {
-                        doc.apply_job(kind, result, Instant::now());
-                    }
-                    self.take_notice();
-                    if refresh {
-                        self.refresh_preview();
+                    let finished_path = self.save_path.take();
+                    let revision = self.save_revision;
+                    let current = self.document.as_ref().map(|doc| doc.path.clone());
+                    if finished_path == current {
+                        let refresh = self.preview_server.is_some() && kind == SaveKind::Autosave;
+                        if let Some(doc) = self.document.as_mut() {
+                            doc.apply_job(kind, result, Instant::now(), revision);
+                        }
+                        self.take_notice();
+                        if refresh {
+                            self.refresh_preview();
+                        }
+                        self.pump_pending_save();
+                    } else {
+                        self.pending_save = None;
+                        self.quit_after_save = false;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.save_rx = None;
+                    self.save_path = None;
                     if let Some(doc) = self.document.as_mut() {
                         doc.saving = false;
+                        doc.save_error = Some("save thread stopped.".to_string());
                         doc.notice = Some("Failed to save: save thread stopped.".to_string());
                     }
                     self.take_notice();
+                    self.pump_pending_save();
                 }
             }
         }
@@ -3195,6 +3274,7 @@ impl Shell {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let before = self.draft_text();
         if is_clipboard_paste(event) {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.paste_text(&text);
@@ -3214,6 +3294,9 @@ impl Shell {
         if self.awaiting_image.is_some() {
             self.portal_image(cx);
         }
+        if self.draft_text() != before {
+            self.mark_open_draft_dirty();
+        }
     }
 
     #[cfg(test)]
@@ -3221,8 +3304,7 @@ impl Shell {
         self.on_key_down(event, cx);
     }
 
-    #[cfg(test)]
-    pub fn focused_text(&self) -> String {
+    fn draft_text(&self) -> String {
         self.edit
             .active()
             .and_then(|draft| {
@@ -3232,6 +3314,97 @@ impl Shell {
                     .map(|field| draft.state.get(field.id).to_string())
             })
             .unwrap_or_default()
+    }
+
+    fn mark_open_draft_dirty(&mut self) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.mark_dirty();
+        }
+    }
+
+    /// Open the issues list when the saved site, not the open draft, fails validation.
+    fn show_saved_site_issues(&mut self) -> bool {
+        let Some(root) = self.site_root_of() else {
+            return false;
+        };
+        let Some(doc) = self.document.as_ref() else {
+            return false;
+        };
+        let issues = validate_site_with_root(&doc.site, Some(&root));
+        if issues.is_empty() {
+            return false;
+        }
+        self.validation = issues;
+        self.issues_open = true;
+        self.issues_health = false;
+        self.issues_index = 0;
+        self.issues_keys = true;
+        true
+    }
+
+    /// Write the open draft onto the site without closing the field.
+    /// `announce` toasts when the draft cannot be saved.
+    fn project_draft_for_write(&mut self, announce: bool) -> bool {
+        let Some(doc) = self.document.as_mut() else {
+            return true;
+        };
+        let before = serde_json::to_vec(&doc.site).unwrap_or_default();
+        match self.edit.project_active(&mut doc.site) {
+            Commit::Applied | Commit::ItemSaved => {
+                let after = serde_json::to_vec(&doc.site).unwrap_or_default();
+                if before != after {
+                    doc.mark_dirty();
+                }
+                self.quit_block = None;
+                true
+            }
+            Commit::Blocked(message) | Commit::Failed(message) => {
+                self.quit_block = Some(message.clone());
+                if announce {
+                    self.toast(message);
+                }
+                false
+            }
+        }
+    }
+
+    fn pump_pending_save(&mut self) {
+        if self.save_rx.is_some() {
+            return;
+        }
+        let failed = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.save_error.is_some());
+        if failed {
+            self.pending_save = None;
+            if self.quit_after_save {
+                self.quit_after_save = false;
+                self.play("sheet-open");
+                self.quit_dialog = true;
+            }
+            return;
+        }
+        let dirty = self.document.as_ref().is_some_and(|doc| doc.dirty);
+        if let Some(kind) = self.pending_save.take() {
+            if dirty {
+                self.enqueue_save(kind);
+                return;
+            }
+        }
+        if self.quit_after_save && dirty {
+            self.enqueue_save(SaveKind::Autosave);
+            return;
+        }
+        if self.quit_after_save {
+            self.quit_after_save = false;
+            self.quit_now();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn focused_text(&self) -> String {
+        self.draft_text()
     }
 
     /// Insert clipboard or a multi-character key payload at the focused field.
@@ -3700,7 +3873,11 @@ impl Shell {
         self.show_field_tab(id);
         if self.focused_is_toggle() {
             self.enum_open = None;
+            let before = self.draft_text();
             self.edit.cycle_enum(true);
+            if self.draft_text() != before {
+                self.mark_open_draft_dirty();
+            }
         } else if self.focused_is_enum() {
             self.enum_open = Some(id.to_string());
         } else {
@@ -3726,7 +3903,11 @@ impl Shell {
         if !self.focused_is_enum() {
             return;
         }
+        let before = self.draft_text();
         let _ = self.edit.set_field(id, value);
+        if self.draft_text() != before {
+            self.mark_open_draft_dirty();
+        }
         self.enum_open = None;
     }
 
@@ -3736,7 +3917,11 @@ impl Shell {
         self.open_current_draft();
         let _ = self.focus_field_id(field_id);
         self.show_field_tab(field_id);
+        let before = self.draft_text();
         let _ = self.edit.insert_markdown(insert);
+        if self.draft_text() != before {
+            self.mark_open_draft_dirty();
+        }
     }
 
     fn show_field_tab(&mut self, id: &str) {
@@ -4382,6 +4567,7 @@ impl Shell {
         match crate::images::import_path(path, &dir, downscale) {
             Ok(imported) => {
                 if self.edit.set_field(&field_id, imported.stored.clone()) {
+                    self.mark_open_draft_dirty();
                     self.toast(format!("Picked: {}", imported.stored));
                 }
             }
@@ -4397,7 +4583,19 @@ impl Shell {
 
     #[cfg(test)]
     pub fn set_field_value(&mut self, id: &str, value: &str) -> bool {
-        self.edit.set_field(id, value)
+        let before = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(id).to_string());
+        let ok = self.edit.set_field(id, value);
+        let after = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(id).to_string());
+        if ok && before != after {
+            self.mark_open_draft_dirty();
+        }
+        ok
     }
 
     #[cfg(test)]

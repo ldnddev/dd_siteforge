@@ -69,3 +69,5 @@ Thumbs.db
 # Author images only. Framework source (js/scss/favicon/vendors/webfonts/templates) is committed.
 /source/images/*
 !/source/images/.gitkeep
+!/source/images/hero.jpg
+!/source/images/og-default.png
