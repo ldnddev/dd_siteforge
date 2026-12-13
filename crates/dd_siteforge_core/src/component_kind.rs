@@ -89,6 +89,93 @@ impl ComponentKind {
         }
     }
 
+    /// One-line description, then a short sketch, for the insert library.
+    pub fn preview(self) -> &'static [&'static str] {
+        match self {
+            ComponentKind::Hero => &[
+                "Full-width image with a title, subtitle, and links.",
+                "Image",
+                "Title · subtitle",
+                "Link    Link",
+            ],
+            ComponentKind::Section => &[
+                "A row of columns that holds the other blocks.",
+                "Column · Column · Column",
+            ],
+            ComponentKind::Cta => &[
+                "Image, title, and a button.",
+                "Image",
+                "Title",
+                "[ Button ]",
+            ],
+            ComponentKind::Banner => &["A wide image band.", "────────────────", "Wide image"],
+            ComponentKind::Blockquote => {
+                &["A quote with a name and role.", "“Quote”", "— Name, role"]
+            }
+            ComponentKind::Accordion => &[
+                "A list of titles that open to show copy.",
+                "Title ▸",
+                "Title ▾",
+                "  Copy",
+            ],
+            ComponentKind::Alternating => &[
+                "Rows that swap image and text.",
+                "Image | Text",
+                "Text | Image",
+            ],
+            ComponentKind::Card => &["A grid of image, title, and link.", "Card · Card · Card"],
+            ComponentKind::Filmstrip => &["A horizontal strip of images.", "▢  ▢  ▢  ▢  →"],
+            ComponentKind::Milestones => &[
+                "Numbered steps with a short line each.",
+                "1 — step",
+                "2 — step",
+                "3 — step",
+            ],
+            ComponentKind::Modal => &["A button that opens a dialog.", "[ Open ]  →  dialog"],
+            ComponentKind::Slider => &[
+                "One slide at a time, with title and image.",
+                "◀  Title  ▶",
+                "Image",
+            ],
+            ComponentKind::Alert => &["A short notice at the top of the header.", "Notice"],
+            ComponentKind::Image => &["One picture with alt text.", "Picture", "Alt text"],
+            ComponentKind::RichText => &[
+                "Markdown copy: headings, lists, and links.",
+                "Heading",
+                "• item",
+                "link",
+            ],
+            ComponentKind::Navigation => &["A row of links or buttons.", "Link · Link · Button"],
+            ComponentKind::HeaderSearch => &["A search field for the header.", "Search…"],
+            ComponentKind::HeaderMenu => &["The header menu button.", "☰  Menu"],
+            ComponentKind::Spacer => &["Vertical space, with an optional line.", "↕", "———"],
+            ComponentKind::Tabs => &[
+                "Titles that switch the panel below.",
+                "Tab · Tab · Tab",
+                "Panel",
+            ],
+            ComponentKind::Timeline => &[
+                "Dated entries down the page.",
+                "Date — entry",
+                "Date — entry",
+            ],
+            ComponentKind::DataTable => &[
+                "A caption and rows of cells.",
+                "Caption",
+                "cell · cell",
+                "cell · cell",
+            ],
+            ComponentKind::SearchResults => &[
+                "The page search form and its results.",
+                "Search",
+                "Result",
+                "Result",
+            ],
+            ComponentKind::Headline => &["A heading on its own.", "Heading"],
+            ComponentKind::Oembed => &["A YouTube or Vimeo player.", "▶  player"],
+        }
+    }
+
     pub fn from_section_component(c: &crate::model::SectionComponent) -> Self {
         match c {
             crate::model::SectionComponent::Cta(_) => Self::Cta,
@@ -442,5 +529,21 @@ mod tests {
         assert!(ComponentKind::Oembed.allowed_in(InsertRegion::Header));
         assert!(ComponentKind::Oembed.allowed_in(InsertRegion::Footer));
         assert!(!ComponentKind::Oembed.allowed_in(InsertRegion::Site));
+    }
+
+    #[test]
+    fn every_kind_has_its_own_library_preview() {
+        let mut seen = std::collections::HashSet::new();
+        for kind in ComponentKind::all() {
+            let lines = kind.preview();
+            assert!(lines.len() >= 2, "{}", kind.label());
+            assert!(lines[0].ends_with('.'), "{}", kind.label());
+            assert!(
+                seen.insert(lines[0]),
+                "duplicate preview for {}",
+                kind.label()
+            );
+        }
+        assert_eq!(seen.len(), ComponentKind::all().len());
     }
 }

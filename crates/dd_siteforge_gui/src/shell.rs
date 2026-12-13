@@ -1281,6 +1281,11 @@ impl Shell {
                 .unwrap_or("the selection");
             let kinds = self.insert_kind_count();
             lines.push(format!("Enter inserts after {after} · {kinds} kinds"));
+            if let Some(kind) = self.filtered_kinds().get(self.insert_index) {
+                for line in kind.preview() {
+                    lines.push(format!("library:{line}"));
+                }
+            }
         }
         if let Some(title) = &self.rename {
             lines.push("Rename page. Edit and press Enter.".to_string());
@@ -7226,6 +7231,14 @@ impl Render for Shell {
         let insert_query = self.insert_query.clone();
         let insert_rows = self.insert_rows();
         let insert_footer = self.insert_footer();
+        let (insert_preview_label, insert_preview_lines) = if insert_open {
+            self.filtered_kinds()
+                .get(self.insert_index)
+                .map(|kind| (kind.label(), kind.preview().to_vec()))
+                .unwrap_or(("", Vec::new()))
+        } else {
+            ("", Vec::new())
+        };
         let rename_title = self.rename.clone();
         let shrink_offer = self.shrink.as_ref().map(|offer| overlays::ShrinkOfferView {
             path: offer.source.clone(),
@@ -7586,6 +7599,8 @@ impl Render for Shell {
                     &insert_query,
                     &insert_rows,
                     &insert_footer,
+                    insert_preview_label,
+                    &insert_preview_lines,
                     panel,
                     border,
                     text,

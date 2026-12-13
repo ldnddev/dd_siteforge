@@ -34,6 +34,8 @@ pub(crate) fn insert_overlay(
     query: &str,
     rows: &[InsertRow],
     footer: &str,
+    preview_label: &str,
+    preview: &[&str],
     panel: gpui::Hsla,
     border: gpui::Hsla,
     text: gpui::Hsla,
@@ -60,30 +62,93 @@ pub(crate) fn insert_overlay(
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
             })
-            .w(px(480.0))
-            .max_h(px(520.0))
-            .p(px(12.0))
+            .w(px(720.0))
+            .h(px(520.0))
             .bg(panel)
             .border_1()
             .border_color(border)
             .rounded(px(6.0))
             .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .overflow_y_scroll()
-            .child(div().child("Insert block…"))
+            .flex_row()
+            .overflow_hidden()
             .child(
                 div()
-                    .text_color(secondary)
-                    .child("Type to filter | Up/Down: select | Enter: insert | Esc: cancel"),
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(div().child("Insert block…"))
+                    .child(
+                        div().text_color(secondary).child(
+                            "Type to filter | Up/Down: select | Enter: insert | Esc: cancel",
+                        ),
+                    )
+                    .child(div().text_color(text).child(shown))
+                    .child(
+                        div()
+                            .id("insert-list")
+                            .debug_selector(|| "insert-list".to_string())
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(
+                                rows.iter()
+                                    .map(|row| insert_row(cx, row, text, secondary, selected)),
+                            ),
+                    )
+                    .child(div().text_color(secondary).child(footer.to_string())),
             )
-            .child(div().text_color(text).child(shown))
-            .children(
-                rows.iter()
-                    .map(|row| insert_row(cx, row, text, secondary, selected)),
-            )
-            .child(div().text_color(secondary).child(footer.to_string())),
+            .child(library_preview(
+                preview_label,
+                preview,
+                border,
+                text,
+                secondary,
+            )),
     )
+}
+
+fn library_preview(
+    label: &str,
+    preview: &[&str],
+    border: gpui::Hsla,
+    text: gpui::Hsla,
+    secondary: gpui::Hsla,
+) -> impl IntoElement {
+    div()
+        .id("insert-preview")
+        .debug_selector(|| "insert-preview".to_string())
+        .w(px(248.0))
+        .h_full()
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .border_l_1()
+        .border_color(border)
+        .overflow_y_scroll()
+        .child(div().text_color(secondary).child("Preview"))
+        .when(!label.is_empty(), |col| {
+            col.child(div().text_color(text).child(label.to_string()))
+        })
+        .children(
+            preview
+                .iter()
+                .map(|line| div().text_color(secondary).child((*line).to_string())),
+        )
+        .when(preview.is_empty(), |col| {
+            col.child(
+                div()
+                    .text_color(secondary)
+                    .child("Nothing matches this filter."),
+            )
+        })
 }
 
 fn insert_row(

@@ -1004,6 +1004,47 @@ fn followup_insert_footer_counts_the_context_and_keeps_data_table_interactive(
 }
 
 #[gpui::test]
+fn insert_library_previews_the_selected_kind(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    with_shell(handle, &mut visual, |shell| {
+        shell.handle_key("/");
+        let text = shell.visible_text();
+        assert!(
+            text.contains("library:Full-width image with a title, subtitle, and links."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Enter inserts after the selection · 23 kinds"),
+            "{text}"
+        );
+    });
+    redraw(&mut visual);
+    let row = visual.debug_bounds("insert-row-0").expect("insert row");
+    let preview = visual
+        .debug_bounds("insert-preview")
+        .expect("library preview");
+    assert!(preview.origin.x > row.origin.x);
+    with_shell(handle, &mut visual, |shell| {
+        shell.handle_key("down");
+        let text = shell.visible_text();
+        assert!(
+            text.contains("library:A row of columns that holds the other blocks."),
+            "{text}"
+        );
+        assert!(
+            !text.contains("library:Full-width image with a title, subtitle, and links."),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("library:").count(),
+            2,
+            "only the selected kind, got {text}"
+        );
+    });
+}
+
+#[gpui::test]
 fn followup_go_to_field_follows_the_hovered_row(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("site.json");
