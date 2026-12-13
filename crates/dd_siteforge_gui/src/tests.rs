@@ -2360,6 +2360,79 @@ fn inspector_browse_page_picker_collection_and_switch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn media_library_lists_uses_and_replaces_the_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    let mut site = Site::starter();
+    dd_siteforge_core::edits::insert_page_component(
+        &mut site,
+        0,
+        1,
+        0,
+        0,
+        dd_siteforge_core::component_kind::ComponentKind::Image,
+    )
+    .unwrap();
+    let PageNode::Section(section) = &mut site.pages[0].nodes[1] else {
+        panic!("section");
+    };
+    let SectionComponent::Image(image) = &mut section.columns[0].components[0] else {
+        panic!("image");
+    };
+    image.parent_image_url = "assets/images/thumb.png".to_string();
+    let images = dir.path().join("source/images");
+    std::fs::create_dir_all(&images).unwrap();
+    raster_file(&images, "hero.jpg", 8, 6, image::ImageFormat::Png);
+    raster_file(&images, "thumb.png", 4, 4, image::ImageFormat::Png);
+    let wider = raster_file(dir.path(), "wider.jpg", 20, 10, image::ImageFormat::Png);
+    save_site(&path, &site).unwrap();
+    let (handle, mut visual) = draw_window(cx, opts(dir.path(), Some(path)));
+    with_shell(handle, &mut visual, |shell| {
+        shell.select_outline_label("dd-image");
+        shell.focus_inspector();
+        shell.focus_inspector_field("parent_image_url");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("image-thumb").is_some());
+    assert!(visual.debug_bounds("library-parent_image_url").is_some());
+    click_selector(&mut visual, "image-thumb");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("Media library"), "{text}");
+        assert!(
+            text.contains("Replace keeps the file name, so every use stays pointed at it."),
+            "{text}"
+        );
+        assert!(text.contains("media-selected:thumb.png"), "{text}");
+        assert!(text.contains("media-where:index · image"), "{text}");
+    });
+    click_selector(&mut visual, "media-row-0");
+    with_shell(handle, &mut visual, |shell| {
+        let text = shell.visible_text();
+        assert!(text.contains("media-selected:hero.jpg"), "{text}");
+        assert!(text.contains("media-size:8 × 6"), "{text}");
+        assert!(text.contains("media-where:index · hero"), "{text}");
+    });
+    click_selector(&mut visual, "media-use");
+    with_shell(handle, &mut visual, |shell| {
+        assert_eq!(shell.focused_text(), "assets/images/hero.jpg");
+        assert!(!shell.visible_text().contains("Media library"));
+        shell.open_media_library("parent_image_url");
+    });
+    redraw(&mut visual);
+    click_selector(&mut visual, "media-replace");
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Replace…"));
+        shell.testing_finish_media_replace(wider);
+        let text = shell.visible_text();
+        assert!(text.contains("Replaced hero.jpg"), "{text}");
+        assert!(text.contains("media-selected:hero.jpg"), "{text}");
+        assert!(text.contains("media-size:20 × 10"), "{text}");
+        assert!(text.contains("media-where:index · hero"), "{text}");
+    });
+}
+
+#[gpui::test]
 fn idle_tick_does_not_request_another_frame(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));

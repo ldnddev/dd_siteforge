@@ -278,6 +278,11 @@ pub struct Shell {
     insert_open: bool,
     insert_query: String,
     insert_index: usize,
+    /// Image field that opened the media library.
+    media_field: Option<String>,
+    media_index: usize,
+    /// Library file waiting for a replacement picked from disk.
+    media_replace: Option<String>,
     shrink: Option<ShrinkOffer>,
     drag_arm: Option<Target>,
     last_theme_check: Instant,
@@ -436,6 +441,9 @@ impl Shell {
             insert_open: false,
             insert_query: String::new(),
             insert_index: 0,
+            media_field: None,
+            media_index: 0,
+            media_replace: None,
             shrink: None,
             drag_arm: None,
             last_theme_check: Instant::now(),
@@ -1284,6 +1292,29 @@ impl Shell {
             if let Some(kind) = self.filtered_kinds().get(self.insert_index) {
                 for line in kind.preview() {
                     lines.push(format!("library:{line}"));
+                }
+            }
+        }
+        if self.media_field.is_some() {
+            lines.push("Media library".to_string());
+            lines
+                .push("Replace keeps the file name, so every use stays pointed at it.".to_string());
+            let files = self.media_files();
+            let selected = self.media_index_clamped(files.len());
+            for (index, file) in files.iter().enumerate() {
+                lines.push(format!("media:{}", file.name));
+                if index == selected {
+                    lines.push(format!("media-selected:{}", file.name));
+                    if let (Some(width), Some(height)) = (file.width, file.height) {
+                        lines.push(format!("media-size:{width} × {height}"));
+                    }
+                    if file.uses.is_empty() {
+                        lines.push("media-where:unused".to_string());
+                    } else {
+                        for place in &file.uses {
+                            lines.push(format!("media-where:{place}"));
+                        }
+                    }
                 }
             }
         }
@@ -4406,6 +4437,10 @@ impl Shell {
             self.insert_key(key);
             return true;
         }
+        if self.media_field.is_some() {
+            self.media_key(key);
+            return true;
+        }
         match key {
             "ctrl-z" => {
                 self.undo_edit();
@@ -6000,6 +6035,161 @@ impl Shell {
         self.jump_selected_find();
     }
 
+    pub(crate) fn dismiss_media(&mut self) {
+        self.media_field = None;
+        self.media_replace = None;
+    }
+
+    pub(crate) fn choose_media_row(&mut self, index: usize) {
+        self.media_index = index;
+    }
+
+    pub(crate) fn use_selected_media(&mut self) {
+        let Some(field) = self.media_field.clone() else {
+            return;
+        };
+        let files = self.media_files();
+        let Some(file) = files.get(self.media_index_clamped(files.len())) else {
+            self.toast("No image selected.");
+            return;
+        };
+        let stored = format!("assets/images/{}", file.name);
+        self.prepare_text_field(&field);
+        let before = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(&field).to_string());
+        if self.edit.set_field(&field, &stored) && before.as_deref() != Some(stored.as_str()) {
+            self.mark_open_draft_dirty();
+        }
+        self.toast(format!("Using {}", file.name));
+        self.dismiss_media();
+    }
+
+    pub(crate) fn replace_selected_media(&mut self) {
+        let files = self.media_files();
+        let Some(file) = files.get(self.media_index_clamped(files.len())) else {
+            self.toast("No image selected.");
+            return;
+        };
+        self.media_replace = Some(file.name.clone());
+        self.toast("Replace…");
+    }
+
+    pub(crate) fn portal_media_replace(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.media_replace.clone() else {
+            return;
+        };
+        if !self.quit_runtime {
+            return;
+        }
+        self.media_replace = None;
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Replace image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                this.update(cx, |shell, cx| {
+                    shell.toast("Replace cancelled.");
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell.media_replace = Some(name);
+                shell.apply_media_replace(path);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_media_replace(&mut self, source: PathBuf) {
+        let Some(name) = self.media_replace.take() else {
+            self.toast("Choose an image to replace.");
+            return;
+        };
+        let Some(root) = self.site_root_of() else {
+            return;
+        };
+        match dd_siteforge_core::media::replace_file(&root, &name, &source) {
+            Ok(()) => self.toast(format!("Replaced {name}")),
+            Err(message) => self.toast(message),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn testing_finish_media_replace(&mut self, source: PathBuf) {
+        self.apply_media_replace(source);
+    }
+
+    pub(crate) fn open_media_library(&mut self, id: &str) {
+        self.prepare_text_field(id);
+        let current = self
+            .edit
+            .active()
+            .map(|draft| draft.state.get(id).to_string())
+            .unwrap_or_default();
+        let wanted = dd_siteforge_core::og_image::source_image_rel(&current).unwrap_or("");
+        let files = self.media_files();
+        self.media_index = files
+            .iter()
+            .position(|file| file.name == wanted)
+            .unwrap_or(0);
+        self.media_field = Some(id.to_string());
+    }
+
+    fn media_key(&mut self, key: &str) {
+        let len = self.media_files().len();
+        let move_up = key == "up" || (key == "k" && self.settings.vim_keys);
+        let move_down = key == "down" || (key == "j" && self.settings.vim_keys);
+        if key == "escape" {
+            self.dismiss_media();
+        } else if move_up && self.media_index > 0 {
+            self.media_index -= 1;
+        } else if move_down && len > 0 && self.media_index + 1 < len {
+            self.media_index += 1;
+        } else if key == "enter" {
+            self.use_selected_media();
+        }
+    }
+
+    fn media_index_clamped(&self, len: usize) -> usize {
+        if len == 0 {
+            0
+        } else {
+            self.media_index.min(len - 1)
+        }
+    }
+
+    fn media_files(&self) -> Vec<dd_siteforge_core::media::LibraryImage> {
+        let Some(doc) = &self.document else {
+            return Vec::new();
+        };
+        dd_siteforge_core::media::list(&site_root_path(&doc.path), &doc.site)
+    }
+
+    fn media_detail_line(file: &dd_siteforge_core::media::LibraryImage) -> String {
+        let size = match (file.width, file.height) {
+            (Some(width), Some(height)) => format!("{width} × {height}"),
+            _ => "Size unknown".to_string(),
+        };
+        let uses = match file.uses.len() {
+            0 => "unused".to_string(),
+            1 => "1 use".to_string(),
+            count => format!("{count} uses"),
+        };
+        format!("{size} · {uses}")
+    }
+
     pub(crate) fn dismiss_insert(&mut self) {
         if self.insert_open {
             self.insert_open = false;
@@ -7239,6 +7429,28 @@ impl Render for Shell {
         } else {
             ("", Vec::new())
         };
+        let media_open = self.media_field.is_some();
+        let (media_rows, media_uses) = if media_open {
+            let files = self.media_files();
+            let selected = self.media_index_clamped(files.len());
+            let uses = files
+                .get(selected)
+                .map(|file| file.uses.clone())
+                .unwrap_or_default();
+            let rows = files
+                .into_iter()
+                .enumerate()
+                .map(|(index, file)| overlays::MediaRow {
+                    index,
+                    detail: Self::media_detail_line(&file),
+                    name: file.name,
+                    selected: index == selected,
+                })
+                .collect();
+            (rows, uses)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let rename_title = self.rename.clone();
         let shrink_offer = self.shrink.as_ref().map(|offer| overlays::ShrinkOfferView {
             path: offer.source.clone(),
@@ -7601,6 +7813,19 @@ impl Render for Shell {
                     &insert_footer,
                     insert_preview_label,
                     &insert_preview_lines,
+                    panel,
+                    border,
+                    text,
+                    secondary,
+                    selected,
+                    scrim,
+                ))
+            })
+            .when(media_open, |row| {
+                row.child(overlays::media_overlay(
+                    cx,
+                    &media_rows,
+                    &media_uses,
                     panel,
                     border,
                     text,
@@ -10998,9 +11223,24 @@ fn field_view(
                                 cx.notify();
                             })),
                     )
+                    .child({
+                        let field_id = field.id.clone();
+                        Button::new(gpui::SharedString::from(format!("library-{}", field.id)))
+                            .label("Library")
+                            .debug_selector({
+                                let id = field.id.clone();
+                                move || format!("library-{id}")
+                            })
+                            .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                shell.open_media_library(&field_id);
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            }))
+                    })
                     .when_some(thumb, |row, path| {
+                        let field_id = field.id.clone();
                         row.child(
-                            img(path)
+                            div()
                                 .id(gpui::SharedString::from(format!(
                                     "image-thumb-{}",
                                     field.id
@@ -11008,7 +11248,17 @@ fn field_view(
                                 .debug_selector(|| "image-thumb".to_string())
                                 .w(px(72.0))
                                 .h(px(48.0))
-                                .object_fit(ObjectFit::Contain),
+                                .child(
+                                    img(path)
+                                        .w(px(72.0))
+                                        .h(px(48.0))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                                    shell.open_media_library(&field_id);
+                                    shell.refocus(window, cx);
+                                    cx.notify();
+                                })),
                         )
                     })
                     .when_some(dims, |row, (width, height)| {

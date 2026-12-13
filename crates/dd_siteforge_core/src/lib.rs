@@ -21,6 +21,7 @@ pub mod history;
 pub mod issue;
 pub mod labels;
 pub mod markdown;
+pub mod media;
 pub mod model;
 pub mod og_image;
 pub mod paste;
