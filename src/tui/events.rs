@@ -31,11 +31,11 @@ impl App {
     /// Returns `true` if the key was consumed — caller should short-circuit.
     pub(super) fn try_handle_pages_panel_key(&mut self, key: &event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
+        let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            KeyCode::Char('u')
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
+            KeyCode::Char('u') if plain => {
                 if let Some(page) = self.deleted_pages.pop() {
                     let msg = format!("Restored page: {}", page.head.title);
                     self.push_toast(ToastLevel::Success, msg);
@@ -51,34 +51,65 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char(' ') => {
+            KeyCode::Char(' ') if self.vim_keys => {
                 self.toggle_selected_page_expanded();
                 true
             }
-            KeyCode::Char('h') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyCode::Char('h') if self.vim_keys && plain => {
                 self.collapse_selected_page();
                 true
             }
-            KeyCode::Char('l') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyCode::Char('l') if self.vim_keys && plain => {
                 self.expand_selected_page();
                 true
             }
-            KeyCode::Char('r')
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                let idx = self.selected_page;
-                let current_title = self.site.pages[idx].head.title.clone();
-                self.arm_prompt(&current_title);
-                self.modal = Some(Modal::RenamePagePrompt {
-                    title: current_title,
-                    page_idx: idx,
-                });
-                self.push_toast(ToastLevel::Info, "Rename page. Edit and press Enter.");
+            KeyCode::Char('r') if plain => {
+                self.begin_rename_page();
+                true
+            }
+            KeyCode::Delete => {
+                self.ask_delete_page();
+                true
+            }
+            KeyCode::Char('d') if self.vim_keys && plain => {
+                self.ask_delete_page();
                 true
             }
             _ => false,
         }
+    }
+
+    pub(in crate::tui) fn begin_rename_page(&mut self) {
+        if self.site.pages.is_empty() {
+            self.push_toast(ToastLevel::Warning, "No page to rename.");
+            return;
+        }
+        let idx = self.selected_page.min(self.site.pages.len() - 1);
+        let current_title = self.site.pages[idx].head.title.clone();
+        self.arm_prompt(&current_title);
+        self.modal = Some(Modal::RenamePagePrompt {
+            title: current_title,
+            page_idx: idx,
+        });
+        self.push_toast(ToastLevel::Info, "Rename page. Edit and press Enter.");
+    }
+
+    pub(in crate::tui) fn ask_delete_page(&mut self) {
+        if self.site.pages.len() <= 1 {
+            self.push_toast(ToastLevel::Warning, "Cannot delete last page.");
+            return;
+        }
+        let idx = self.selected_page.min(self.site.pages.len() - 1);
+        let title = self.site.pages[idx].head.title.trim();
+        let message = if title.is_empty() {
+            "Delete this page? y/n".to_string()
+        } else {
+            format!("Delete page \"{title}\"? y/n")
+        };
+        self.modal = Some(Modal::ConfirmPrompt {
+            message,
+            on_confirm: ConfirmKind::DeletePage,
+        });
     }
 
     pub(in crate::tui) fn begin_add_page(&mut self) {
@@ -551,7 +582,6 @@ impl App {
             Event::Key(k) => {
                 self.alias_hint = None;
                 if self.selected_sidebar_section == SidebarSection::Pages
-                    && self.vim_keys
                     && self.try_handle_pages_panel_key(&k)
                 {
                     self.sync_tree_row_with_selection();

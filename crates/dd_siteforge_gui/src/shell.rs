@@ -275,6 +275,8 @@ pub struct Shell {
     /// Field id whose enum dropdown is open.
     enum_open: Option<String>,
     rename: Option<String>,
+    /// Page index waiting for a delete confirmation.
+    page_delete: Option<usize>,
     insert_open: bool,
     insert_query: String,
     insert_index: usize,
@@ -446,6 +448,7 @@ impl Shell {
             zone: Zone::Outline,
             enum_open: None,
             rename: None,
+            page_delete: None,
             insert_open: false,
             insert_query: String::new(),
             insert_index: 0,
@@ -1400,6 +1403,16 @@ impl Shell {
             lines.push("Rename page. Edit and press Enter.".to_string());
             lines.push(title.clone());
         }
+        if let Some(index) = self.page_delete {
+            let title = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.site.pages.get(index))
+                .map(|page| page.head.title.clone())
+                .unwrap_or_default();
+            lines.push(delete_page_heading(&title));
+            lines.push("Enter deletes · Esc cancels. Ctrl+Z restores the page.".to_string());
+        }
         // Spec 07 P3d: Enter copies as-is, 2 shrinks, Esc cancels.
         if let Some(offer) = &self.shrink {
             lines.push(format!(
@@ -1580,6 +1593,10 @@ impl Shell {
         }
         if self.history_open {
             self.history_key(&key);
+            return;
+        }
+        if self.page_delete.is_some() {
+            self.page_delete_key(&key);
             return;
         }
         if self.issues_keys && self.key_issues(&key) {
@@ -2057,6 +2074,7 @@ impl Shell {
         let Some(doc) = self.document.as_mut() else {
             return;
         };
+        let before = doc.site.clone();
         let mut page = match which {
             1 => Page::from_template("", PageTemplate::HeroOnly),
             2 => Page::from_template("", PageTemplate::HeroPlusSection),
@@ -2079,6 +2097,7 @@ impl Shell {
         self.template_open = false;
         self.reveal_page_ancestors();
         self.sync_selection_indices();
+        self.edit.record(before);
         self.toast("New page — fill in title and HEAD, Ctrl+S to add.");
     }
 
@@ -4568,6 +4587,14 @@ impl Shell {
                 self.begin_rename();
                 true
             }
+            "d" if self.settings.vim_keys && self.zone == Zone::Sidebar => {
+                self.ask_delete_page();
+                true
+            }
+            "delete" if self.zone == Zone::Sidebar => {
+                self.ask_delete_page();
+                true
+            }
             "delete" if self.zone == Zone::Outline => {
                 self.delete_selection();
                 true
@@ -4927,6 +4954,7 @@ impl Shell {
             || self.issues_keys
             || self.shrink.is_some()
             || self.rename.is_some()
+            || self.page_delete.is_some()
             || self.insert_open
     }
 
@@ -5146,6 +5174,7 @@ impl Shell {
             }
         };
         if changed {
+            self.clamp_page_selection();
             self.sync_selection_indices();
         }
     }
@@ -5167,6 +5196,7 @@ impl Shell {
             }
         };
         if changed {
+            self.clamp_page_selection();
             self.sync_selection_indices();
         }
     }
@@ -5277,6 +5307,94 @@ impl Shell {
             Target::Section(node) | Target::Hero(node) => (page, node, 0, 0),
             Target::Column { node, column } => (page, node, column, 0),
             _ => (page, 0, 0, 0),
+        }
+    }
+
+    fn delete_focused(&mut self) {
+        if self.zone == Zone::Sidebar {
+            self.ask_delete_page();
+        } else {
+            self.delete_selection();
+        }
+    }
+
+    fn ask_delete_page(&mut self) {
+        let SideTarget::Page(index) = self.region else {
+            self.toast("Select a page to delete.");
+            return;
+        };
+        let Some(doc) = &self.document else {
+            return;
+        };
+        if doc.site.pages.len() <= 1 {
+            self.toast("Cannot delete last page.");
+            return;
+        }
+        if doc.site.pages.get(index).is_none() {
+            self.toast("Page no longer exists.");
+            return;
+        }
+        self.page_delete = Some(index);
+    }
+
+    fn page_delete_key(&mut self, key: &str) {
+        match key {
+            "escape" | "n" => self.cancel_page_delete(),
+            "enter" | "y" => self.confirm_page_delete(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn cancel_page_delete(&mut self) {
+        if self.page_delete.take().is_some() {
+            self.toast("Cancelled.");
+        }
+    }
+
+    pub(crate) fn confirm_page_delete(&mut self) {
+        let Some(index) = self.page_delete.take() else {
+            return;
+        };
+        let Some(doc) = self.document.as_mut() else {
+            return;
+        };
+        match self.edit.delete_page(&mut doc.site, index) {
+            Ok(message) => {
+                doc.mark_dirty();
+                if self.page_index > index {
+                    self.page_index -= 1;
+                }
+                self.region = SideTarget::Page(self.page_index);
+                self.target = Target::PageHead;
+                self.outline_index = 0;
+                self.zone = Zone::Sidebar;
+                self.rename = None;
+                self.enum_open = None;
+                self.tab = None;
+                self.clamp_page_selection();
+                self.sync_selection_indices();
+                self.toast(message);
+            }
+            Err(message) => self.toast(message),
+        }
+    }
+
+    fn clamp_page_selection(&mut self) {
+        let Some(len) = self.document.as_ref().map(|doc| doc.site.pages.len()) else {
+            return;
+        };
+        if len == 0 {
+            return;
+        }
+        if self.page_index >= len {
+            self.page_index = len - 1;
+        }
+        if let SideTarget::Page(page) = self.region {
+            if page >= len {
+                self.region = SideTarget::Page(self.page_index);
+                self.target = Target::PageHead;
+                self.outline_index = 0;
+            }
         }
     }
 
@@ -5401,6 +5519,7 @@ impl Shell {
 
     fn begin_rename(&mut self) {
         if !matches!(self.region, SideTarget::Page(_)) {
+            self.toast("Select a page to rename.");
             return;
         }
         let title = self
@@ -5948,7 +6067,7 @@ impl Shell {
             return;
         }
         match verb {
-            Verb::Delete => self.delete_selection(),
+            Verb::Delete => self.delete_focused(),
             Verb::Undo => self.undo_edit(),
             Verb::Rename => self.begin_rename(),
             Verb::Copy | Verb::Paste | Verb::Repeat => {}
@@ -6075,7 +6194,7 @@ impl Shell {
             CommandId::FocusSidebar => self.zone_sidebar(),
             CommandId::FocusOutline => self.zone_outline(),
             CommandId::Undo => self.undo_edit(),
-            CommandId::DeleteRow => self.delete_selection(),
+            CommandId::DeleteRow => self.delete_focused(),
             CommandId::FocusPages
             | CommandId::FocusLayouts
             | CommandId::FocusDetails
@@ -7813,6 +7932,17 @@ impl Render for Shell {
             (Vec::new(), Vec::new())
         };
         let rename_title = self.rename.clone();
+        let page_delete_title = self.page_delete.map(|index| {
+            delete_page_heading(
+                &self
+                    .document
+                    .as_ref()
+                    .and_then(|doc| doc.site.pages.get(index))
+                    .map(|page| page.head.title.clone())
+                    .unwrap_or_default(),
+            )
+        });
+        let show_page_delete = page_delete_title.is_some();
         let shrink_offer = self.shrink.as_ref().map(|offer| overlays::ShrinkOfferView {
             path: offer.source.clone(),
             long_edge: offer.long_edge,
@@ -8241,6 +8371,17 @@ impl Render for Shell {
                     text,
                     secondary,
                     input,
+                    scrim,
+                ))
+            })
+            .when(show_page_delete, |row| {
+                row.child(overlays::delete_page_overlay(
+                    cx,
+                    page_delete_title.as_deref().unwrap_or(""),
+                    panel,
+                    border,
+                    text,
+                    secondary,
                     scrim,
                 ))
             })
@@ -10251,6 +10392,31 @@ fn export_failure_view(
         )
 }
 
+fn page_action(
+    cx: &mut Context<Shell>,
+    id: &'static str,
+    label: &'static str,
+    action: fn(&mut Shell),
+) -> impl IntoElement {
+    Button::new(id)
+        .label(label)
+        .debug_selector(move || id.to_string())
+        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
+            shell.note_pointer();
+            action(shell);
+            cx.notify();
+        }))
+}
+
+fn delete_page_heading(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        "Delete this page?".to_string()
+    } else {
+        format!("Delete page \"{trimmed}\"?")
+    }
+}
+
 fn sidebar_row(
     cx: &mut Context<Shell>,
     index: usize,
@@ -10423,6 +10589,26 @@ fn sidebar_view(
                 .px(px(12.0))
                 .text_color(secondary)
                 .child(format!("PAGES {count}")),
+        )
+        .child(
+            div()
+                .px(px(12.0))
+                .pb(px(4.0))
+                .flex()
+                .gap(px(8.0))
+                .child(page_action(cx, "page-new", "New", Shell::open_template))
+                .child(page_action(
+                    cx,
+                    "page-rename",
+                    "Rename",
+                    Shell::begin_rename,
+                ))
+                .child(page_action(
+                    cx,
+                    "page-delete",
+                    "Delete",
+                    Shell::ask_delete_page,
+                )),
         )
         .child(
             div()

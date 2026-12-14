@@ -673,7 +673,6 @@ impl App {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 match kind {
-                    #[cfg(test)]
                     ConfirmKind::DeletePage => self.commit_delete_page(),
                     ConfirmKind::QuitUnsaved => self.should_quit = true,
                 }
@@ -689,7 +688,6 @@ impl App {
         }
     }
 
-    #[cfg(test)]
     pub(in crate::tui) fn commit_delete_page(&mut self) {
         if self.site.pages.len() <= 1 {
             self.push_toast(ToastLevel::Warning, "Cannot delete last page.");
@@ -697,18 +695,28 @@ impl App {
         }
         let idx = self.selected_page.min(self.site.pages.len() - 1);
         let removed = self.site.pages.remove(idx);
-        let msg = format!("Deleted page: {}", removed.head.title);
+        let shown = removed.head.title.trim();
+        let msg = if shown.is_empty() {
+            "Deleted this page.".to_string()
+        } else {
+            format!("Deleted page: {shown}")
+        };
         self.push_toast(ToastLevel::Success, msg);
         self.deleted_pages.push(removed);
-        // Cap trash at 20 (oldest dropped).
+        // Cap trash at 20 (oldest dropped). `u` in the Pages pane restores the newest.
         if self.deleted_pages.len() > 20 {
             self.deleted_pages.remove(0);
         }
         self.selected_page = idx.min(self.site.pages.len() - 1);
+        self.selected_region = SelectedRegion::Page;
         self.selected_node = 0;
         self.selected_column = 0;
         self.selected_component = 0;
         self.selected_nested_item = 0;
+        self.page_head_selected = false;
+        self.reveal_selected_page();
+        self.sync_tree_row_with_selection();
+        self.mark_dirty_if_changed();
     }
 
     /// Run `validate_site` on the current site. Open `Modal::ValidationErrors`

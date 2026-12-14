@@ -101,7 +101,6 @@ pub(in crate::tui) enum ModalResult {
 /// The action to execute when a ConfirmPrompt is confirmed.
 #[derive(Debug, Clone)]
 pub(in crate::tui) enum ConfirmKind {
-    #[cfg(test)]
     DeletePage,
     QuitUnsaved,
 }

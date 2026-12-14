@@ -3044,6 +3044,61 @@ fn pages_panel_confirm_y_deletes_and_pushes_trash() {
 }
 
 #[test]
+fn pages_panel_delete_key_asks_then_u_restores() {
+    let mut app = App::new(
+        Site::starter(),
+        None,
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+    );
+    app.selected_sidebar_section = SidebarSection::Pages;
+    app.site
+        .pages
+        .push(dd_siteforge_core::model::Page::from_template(
+            "Contact",
+            dd_siteforge_core::model::PageTemplate::Blank,
+        ));
+    app.selected_page = 1;
+    let nodes_before = app.site.pages[0].nodes.len();
+
+    send_key(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+    assert!(
+        matches!(app.modal, Some(Modal::ConfirmPrompt { .. })),
+        "Delete asks before removing a page"
+    );
+    assert_eq!(app.site.pages.len(), 2);
+    send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(app.modal.is_none());
+    assert_eq!(app.site.pages.len(), 2);
+
+    send_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(Modal::ConfirmPrompt { .. })));
+    assert_eq!(
+        app.site.pages[0].nodes.len(),
+        nodes_before,
+        "pages-pane d must not delete a layout row"
+    );
+    send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert_eq!(app.site.pages.len(), 1);
+    assert_eq!(app.deleted_pages.len(), 1);
+    assert_eq!(app.deleted_pages[0].head.title, "Contact");
+
+    send_key(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+    assert_eq!(app.site.pages.len(), 2);
+    assert_eq!(app.site.pages[1].head.title, "Contact");
+
+    app.site.pages.pop();
+    app.selected_page = 0;
+    app.deleted_pages.clear();
+    send_key(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+    assert!(app.modal.is_none(), "the last page does not open confirm");
+    assert_eq!(app.site.pages.len(), 1);
+    let last = app.toasts.last().expect("warning");
+    assert!(last.message.to_lowercase().contains("cannot delete"));
+}
+
+#[test]
 fn pages_panel_confirm_n_cancels() {
     let mut app = App::new(
         Site::starter(),
@@ -5776,6 +5831,7 @@ const FOOTER_TOKEN_ALLOWLIST: &[&str] = &[
     "^Q:Quit",
     "Ctrl+Q: Quit",
     "r:Rename",
+    "Del:Delete",
     "Ctrl+N:Add",
     "u:Undo-page",
     "Enter:Edit",
@@ -5837,7 +5893,7 @@ fn footer_hint_pages_includes_f1_f2_and_keeps_whole_tokens() {
     for width in [60_u16, 80, 110] {
         assert_footer_hint_shape(&app.footer_hint(width), width);
     }
-    let pages_medium = "F1: Settings  Ctrl+N:Add  u:Undo-page  r:Rename  Ctrl+Q: Quit";
+    let pages_medium = "F1: Settings  Ctrl+N:Add  u:Undo-page  r:Rename  Del:Delete  Ctrl+Q: Quit";
     let at_80 = app.footer_hint(80);
     if pages_medium.chars().count() <= 80 {
         assert!(at_80.contains("Ctrl+N:Add"), "{at_80}");

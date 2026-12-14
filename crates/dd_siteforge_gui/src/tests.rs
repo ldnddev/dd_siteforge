@@ -2203,6 +2203,54 @@ fn palette_overlay_keeps_the_footer_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sidebar_can_add_rename_and_delete_a_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut visual) = draw_window(cx, editor_site(dir.path()));
+    assert!(visual.debug_bounds("page-new").is_some());
+    assert!(visual.debug_bounds("page-rename").is_some());
+    assert!(visual.debug_bounds("page-delete").is_some());
+
+    click_selector(&mut visual, "page-rename");
+    assert!(visual.debug_bounds("rename-overlay").is_some());
+    click_selector(&mut visual, "rename-cancel");
+    assert!(visual.debug_bounds("rename-overlay").is_none());
+
+    click_selector(&mut visual, "page-delete");
+    assert!(visual.debug_bounds("page-delete-overlay").is_none());
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Cannot delete last page."));
+        shell.handle_key("ctrl-n");
+    });
+    redraw(&mut visual);
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("New page — choose template"));
+        shell.handle_key("enter");
+        assert_eq!(shell.testing_site().unwrap().pages.len(), 2);
+    });
+
+    click_selector(&mut visual, "page-delete");
+    assert!(visual.debug_bounds("page-delete-overlay").is_some());
+    with_shell(handle, &mut visual, |shell| {
+        assert!(shell.visible_text().contains("Delete this page?"));
+        shell.handle_key("escape");
+        assert_eq!(shell.testing_site().unwrap().pages.len(), 2);
+        shell.handle_key("ctrl-1");
+        shell.handle_key("delete");
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("page-delete-overlay").is_some());
+    click_selector(&mut visual, "page-delete-confirm");
+    with_shell(handle, &mut visual, |shell| {
+        let site = shell.testing_site().unwrap();
+        assert_eq!(site.pages.len(), 1);
+        assert_eq!(site.pages[0].head.title, "Home");
+        assert!(shell.visible_text().contains("Deleted this page."));
+        shell.handle_key("ctrl-z");
+        assert_eq!(shell.testing_site().unwrap().pages.len(), 2);
+    });
+}
+
+#[gpui::test]
 fn sidebar_toggle_is_editor_only(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_handle, mut visual) = draw_window(cx, opts(dir.path(), None));

@@ -69,8 +69,15 @@ impl App {
                     if width < 80 {
                         parts.push(quit);
                         parts.push("r:Rename");
+                        parts.push("Del:Delete");
                     } else {
-                        parts.extend_from_slice(&["Ctrl+N:Add", "u:Undo-page", "r:Rename", quit]);
+                        parts.extend_from_slice(&[
+                            "Ctrl+N:Add",
+                            "u:Undo-page",
+                            "r:Rename",
+                            "Del:Delete",
+                            quit,
+                        ]);
                     }
                 }
                 SidebarSection::Regions => {

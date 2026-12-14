@@ -1001,6 +1001,12 @@ const SHEET: &[SheetRow] = &[
     },
     SheetRow {
         section: "Sidebar · pages",
+        action: "Delete page",
+        gui: "Delete",
+        tui: "Delete",
+    },
+    SheetRow {
+        section: "Sidebar · pages",
         action: "Focus panes",
         gui: "Ctrl 1 / Ctrl 2",
         tui: "1 2 3 4",
@@ -1294,7 +1300,9 @@ mod tests {
 
     #[test]
     fn vim_letters_follow_the_setting_in_both_apps_and_skip_text() {
-        let letters = ["u", "d", "y", "p", ".", "j", "k", "g", "r", "h", "l", "c", "v"];
+        let letters = [
+            "u", "d", "y", "p", ".", "j", "k", "g", "r", "h", "l", "c", "v",
+        ];
         for surface in [Surface::Gui, Surface::Tui] {
             for token in letters {
                 assert!(
@@ -1374,6 +1382,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("Add page · Ctrl N · Ctrl N"));
+        assert!(text.contains("Delete page · Delete · Delete"));
         assert!(text.contains("New site · Ctrl Shift N · Ctrl Shift N"));
         assert!(text.contains("Settings · F1 · F1"));
         assert!(!text.contains("Theme · F2 · F2"));
@@ -1390,7 +1399,10 @@ mod tests {
         assert!(!tmux_var_is_set(Some("")));
         assert!(tmux_var_is_set(Some("/tmp/tmux-1000/default,1,0")));
 
-        assert_eq!(alias_hint_text("Save is now Ctrl+S", true), "Save is now Ctrl+S");
+        assert_eq!(
+            alias_hint_text("Save is now Ctrl+S", true),
+            "Save is now Ctrl+S"
+        );
         assert_eq!(
             alias_hint_text("Save is now Ctrl+S", false),
             "Save is now Ctrl+S"

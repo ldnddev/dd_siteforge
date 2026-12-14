@@ -261,6 +261,73 @@ pub(crate) fn rename_overlay(
     )
 }
 
+pub(crate) fn delete_page_overlay(
+    cx: &Context<Shell>,
+    heading: &str,
+    panel: gpui::Hsla,
+    border: gpui::Hsla,
+    text: gpui::Hsla,
+    secondary: gpui::Hsla,
+    scrim: gpui::Hsla,
+) -> gpui::Div {
+    let heading = heading.to_string();
+    centered(
+        cx,
+        scrim,
+        |shell, window, cx| {
+            shell.cancel_page_delete();
+            shell.refocus(window, cx);
+        },
+        div()
+            .id("page-delete-overlay")
+            .debug_selector(|| "page-delete-overlay".to_string())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+            })
+            .w(px(440.0))
+            .p(px(16.0))
+            .bg(panel)
+            .border_1()
+            .border_color(border)
+            .rounded(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(div().text_color(text).child(heading))
+            .child(
+                div()
+                    .text_color(secondary)
+                    .child("Enter deletes · Esc cancels. Ctrl+Z restores the page."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("page-delete-cancel")
+                            .label("Cancel")
+                            .debug_selector(|| "page-delete-cancel".to_string())
+                            .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                shell.cancel_page_delete();
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("page-delete-confirm")
+                            .label("Delete")
+                            .debug_selector(|| "page-delete-confirm".to_string())
+                            .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                shell.confirm_page_delete();
+                                shell.refocus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            ),
+    )
+}
+
 pub(crate) fn shrink_overlay(
     cx: &Context<Shell>,
     offer: &ShrinkOfferView,

@@ -1137,6 +1137,39 @@ impl GuiEdit {
         self.history.push(before);
         Ok(message)
     }
+
+    /// Drop one page and remember the site so Ctrl+Z can put it back.
+    /// The last page stays. Open drafts are dropped so they cannot write onto a page that slid into the deleted index.
+    pub fn delete_page(&mut self, site: &mut Site, page: usize) -> Result<String, String> {
+        if site.pages.len() <= 1 {
+            return Err("Cannot delete last page.".to_string());
+        }
+        let title = site
+            .pages
+            .get(page)
+            .ok_or_else(|| "Page no longer exists.".to_string())?
+            .head
+            .title
+            .clone();
+        let before = site.clone();
+        site.pages.remove(page);
+        self.history.push(before);
+        self.drafts.clear();
+        self.active = None;
+        let shown = title.trim();
+        let message = if shown.is_empty() {
+            "Deleted this page.".to_string()
+        } else {
+            format!("Deleted page: {shown}")
+        };
+        self.delete_toast = Some(message.clone());
+        Ok(message)
+    }
+
+    /// Remember a site snapshot taken before a structural edit such as adding a page.
+    pub fn record(&mut self, before: Site) {
+        self.history.push(before);
+    }
 }
 
 #[cfg(test)]
@@ -1146,7 +1179,7 @@ mod tests {
         component_to_form_state, footer_to_form_state, hero_to_form_state, page_head_to_form_state,
         site_to_form_state,
     };
-    use crate::model::{PageNode, SectionComponent};
+    use crate::model::{Page, PageNode, PageTemplate, SectionComponent};
 
     fn card<'a>(site: &'a Site) -> &'a crate::model::DdCard {
         let PageNode::Section(section) = &site.pages[0].nodes[1] else {
@@ -1156,6 +1189,25 @@ mod tests {
             SectionComponent::Card(card) => card,
             other => panic!("card, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn delete_page_refuses_the_last_page_and_undoes() {
+        let mut site = Site::starter();
+        site.pages
+            .push(Page::from_template("Contact", PageTemplate::Blank));
+        let mut edit = GuiEdit::new();
+        let message = edit.delete_page(&mut site, 1).unwrap();
+        assert_eq!(message, "Deleted page: Contact");
+        assert_eq!(site.pages.len(), 1);
+        assert_eq!(
+            edit.delete_page(&mut site, 0).unwrap_err(),
+            "Cannot delete last page."
+        );
+        assert_eq!(site.pages.len(), 1);
+        edit.undo(&mut site).unwrap();
+        assert_eq!(site.pages.len(), 2);
+        assert_eq!(site.pages[1].head.title, "Contact");
     }
 
     #[test]
