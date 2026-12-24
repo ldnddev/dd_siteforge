@@ -1035,6 +1035,42 @@ const SHEET: &[SheetRow] = &[
         gui: "Esc",
         tui: "Esc",
     },
+    SheetRow {
+        section: "Items",
+        action: "Add item",
+        gui: "Ctrl A",
+        tui: "Ctrl A",
+    },
+    SheetRow {
+        section: "Items",
+        action: "Delete item",
+        gui: "Ctrl D",
+        tui: "Ctrl D",
+    },
+    SheetRow {
+        section: "Items",
+        action: "Move item down",
+        gui: "Ctrl J",
+        tui: "Ctrl J",
+    },
+    SheetRow {
+        section: "Items",
+        action: "Move item up",
+        gui: "Ctrl K",
+        tui: "Ctrl K",
+    },
+    SheetRow {
+        section: "Items",
+        action: "Yank item",
+        gui: "y",
+        tui: "y",
+    },
+    SheetRow {
+        section: "Items",
+        action: "Paste item",
+        gui: "p",
+        tui: "p",
+    },
 ];
 
 #[cfg(test)]

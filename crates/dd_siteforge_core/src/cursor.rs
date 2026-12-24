@@ -22,13 +22,12 @@ use crate::model::{
     DataTableColumn, DataTableRow, DdAccordion, DdAlert, DdAlternating, DdBanner, DdBlockquote,
     DdCard, DdCta, DdDataTable, DdFilmstrip, DdFooter, DdHead, DdHeader, DdHeaderMenu,
     DdHeaderSearch, DdHeadline, DdHero, DdImage, DdLink, DdMilestones, DdModal, DdNavigation,
-    DdOembed,
-    DdRichText, DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline, FilmstripItem,
-    FilmstripType, HeadingLevel, HeroCopyPosition, HeroImageClass, HeroOverlay, Media,
-    MilestonesItem, NavigationClass, NavigationItem, NavigationKind, NavigationType, PageNode,
-    SalAnimation, SectionBg, SectionClass, SectionColumn, SectionComponent, SectionItemBoxClass,
-    SectionPadding, Site, SliderItem, SpacerSize, TabsItem, TabsOrientation, TimelineItem,
-    TwitterCard, column_id_local_part, rehome_column_id, uniquify_id,
+    DdOembed, DdRichText, DdSearchResults, DdSection, DdSlider, DdSpacer, DdTabs, DdTimeline,
+    FilmstripItem, FilmstripType, HeadingLevel, HeroCopyPosition, HeroImageClass, HeroOverlay,
+    Media, MilestonesItem, NavigationClass, NavigationItem, NavigationKind, NavigationType,
+    PageNode, SalAnimation, SectionBg, SectionClass, SectionColumn, SectionComponent,
+    SectionItemBoxClass, SectionPadding, Site, SliderItem, SpacerSize, TabsItem, TabsOrientation,
+    TimelineItem, TwitterCard, column_id_local_part, rehome_column_id, uniquify_id,
 };
 
 /// Address of any editable node in the site.

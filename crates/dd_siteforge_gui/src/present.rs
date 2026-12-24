@@ -1102,7 +1102,9 @@ fn visible_fields(state: &EditFormState) -> Vec<FieldView> {
                 } else {
                     "JPG, PNG, WebP, GIF, SVG".to_string()
                 }),
-                FieldChrome::Collection => Some("Enter edit".to_string()),
+                FieldChrome::Collection => Some(
+                    "Ctrl+A add · Ctrl+D delete · Ctrl+J/K move · y yank · p paste".to_string(),
+                ),
                 _ => None,
             };
             let placeholder = match chrome {
@@ -1166,8 +1168,14 @@ fn collection_value(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     if items.is_empty() {
-        return "(no items; press A to add)".to_string();
+        return "(no items; Ctrl+A to add)".to_string();
     }
+    let focused = state
+        .form
+        .fields
+        .get(state.focused_field)
+        .is_some_and(|focused| focused.id == field.id);
+    let selected = state.selected_sub_item.get(field.id).copied().unwrap_or(0);
     items
         .iter()
         .enumerate()
@@ -1178,7 +1186,12 @@ fn collection_value(
             } else {
                 summary
             };
-            format!("{}. {summary}", index + 1)
+            let mark = if focused && index == selected {
+                "> "
+            } else {
+                "  "
+            };
+            format!("{mark}{}. {summary}", index + 1)
         })
         .collect::<Vec<_>>()
         .join("\n")

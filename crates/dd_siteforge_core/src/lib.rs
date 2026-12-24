@@ -24,6 +24,7 @@ pub mod markdown;
 pub mod media;
 pub mod model;
 pub mod og_image;
+pub mod panels;
 pub mod paste;
 pub mod paths;
 pub mod renderer;

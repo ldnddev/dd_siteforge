@@ -2304,6 +2304,36 @@ fn subform_selected(app: &App) -> usize {
     state.selected_sub_item.get(field_id).copied().unwrap_or(0)
 }
 
+#[test]
+fn subform_list_keys_add_reorder_yank_paste_and_stay_in_the_form() {
+    let mut app = app_with_component(ComponentKind::Navigation);
+    open_form_edit_on_page_component(&mut app);
+    tab_to_items_field(&mut app);
+    let section = app.selected_sidebar_section;
+    let before = subform_labels(&app);
+    send_key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+    assert_eq!(subform_labels(&app).len(), before.len() + 1);
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
+
+    send_key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
+    assert_eq!(subform_selected(&app), 0);
+    send_key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    assert_eq!(subform_selected(&app), 1);
+
+    send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
+    assert_eq!(subform_labels(&app).len(), before.len() + 2);
+    send_key(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(subform_labels(&app).len(), before.len() + 1);
+
+    send_key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE);
+    assert_eq!(app.selected_sidebar_section, section);
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
+    send_key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
+}
+
 fn add_open_subform(app: &mut App) {
     let Some(Modal::FormEdit { state, .. }) = &mut app.modal else {
         panic!("expected FormEdit");

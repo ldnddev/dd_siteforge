@@ -377,6 +377,8 @@ pub struct Shell {
     caret_drag: Option<CaretDrag>,
     /// The click that ends a drag must not collapse the range.
     caret_suppress_click: bool,
+    /// Copied collection item for y / p. Session-only.
+    item_clip: Option<dd_siteforge_core::editform::EditFormState>,
 }
 
 struct CaretDrag {
@@ -528,6 +530,7 @@ impl Shell {
             image_drop: None,
             caret_drag: None,
             caret_suppress_click: false,
+            item_clip: None,
         };
         if let Some(path) = opts.path {
             shell.open_site(&path);
@@ -2205,14 +2208,59 @@ impl Shell {
 
     fn outline_content_width(&self, window_width: f32) -> f32 {
         let (sidebar, inspector) = self.docks(window_width);
+        // The focused pane paints wider on top of the outline. Column layout
+        // keeps the resting slots so a wide sidebar does not stack the grid.
+        let resting = crate::density::metrics(self.settings.density);
         let mut width = window_width;
         if sidebar {
-            width -= 280.0;
+            width -= resting.sidebar_width;
         }
         if inspector {
-            width -= 360.0;
+            width -= resting.inspector_width;
         }
         (width - 24.0).max(0.0)
+    }
+
+    /// Resting sidebar is 280. Focus widens it by the vault column rule.
+    fn sidebar_draw_width(&self, window_width: f32) -> f32 {
+        let resting = crate::density::metrics(self.settings.density).sidebar_width;
+        if self.zone == Zone::Sidebar && self.screen == Screen::Editor && !self.chrome_takes_keys()
+        {
+            dd_siteforge_core::panels::focused_panel_px(
+                window_width,
+                resting,
+                crate::overflow::CHAR_PX,
+            )
+        } else {
+            resting
+        }
+    }
+
+    /// Resting inspector is 360. Focus widens it by the same rule.
+    fn inspector_draw_width(&self, window_width: f32) -> f32 {
+        let resting = crate::density::metrics(self.settings.density).inspector_width;
+        if self.zone == Zone::Inspector
+            && self.screen == Screen::Editor
+            && !self.chrome_takes_keys()
+        {
+            dd_siteforge_core::panels::focused_panel_px(
+                window_width,
+                resting,
+                crate::overflow::CHAR_PX,
+            )
+        } else {
+            resting
+        }
+    }
+
+    #[cfg(test)]
+    pub fn testing_sidebar_width(&self, window_width: f32) -> f32 {
+        self.sidebar_draw_width(window_width)
+    }
+
+    #[cfg(test)]
+    pub fn testing_inspector_width(&self, window_width: f32) -> f32 {
+        self.inspector_draw_width(window_width)
     }
 
     pub fn reload_from_disk(&mut self) {
@@ -3699,8 +3747,12 @@ impl Shell {
         }
     }
 
-    fn zone_sidebar(&mut self) {}
-    fn zone_outline(&mut self) {}
+    fn zone_sidebar(&mut self) {
+        self.zone = Zone::Sidebar;
+    }
+    fn zone_outline(&mut self) {
+        self.zone = Zone::Outline;
+    }
 
     fn welcome_items(&self) -> Vec<WelcomeRow> {
         welcome_rows(
@@ -4297,7 +4349,11 @@ impl Shell {
         };
         if matches!(
             change,
-            SubChange::Added | SubChange::Removed | SubChange::MovedDown | SubChange::MovedUp
+            SubChange::Added
+                | SubChange::Removed
+                | SubChange::MovedDown
+                | SubChange::MovedUp
+                | SubChange::Pasted
         ) {
             self.mark_open_draft_dirty();
         }
@@ -4635,6 +4691,34 @@ impl Shell {
     fn inspector_key(&mut self, key: &str) -> bool {
         use dd_siteforge_core::editform::FieldKind;
         match key {
+            "ctrl-a" if self.focused_is_collection() => {
+                let change = self.edit.add_item();
+                self.finish_collection(change);
+                true
+            }
+            "ctrl-d" if self.focused_is_collection() => {
+                let change = self.edit.remove_item();
+                self.finish_collection(change);
+                true
+            }
+            "ctrl-j" if self.focused_is_collection() => {
+                let change = self.edit.move_item(true);
+                self.finish_collection(change);
+                true
+            }
+            "ctrl-k" if self.focused_is_collection() => {
+                let change = self.edit.move_item(false);
+                self.finish_collection(change);
+                true
+            }
+            "y" if self.focused_is_collection() => {
+                self.yank_collection();
+                true
+            }
+            "p" if self.focused_is_collection() => {
+                self.paste_collection();
+                true
+            }
             "down" if self.enum_open.is_some() => {
                 self.edit.cycle_enum(true);
                 true
@@ -4655,6 +4739,14 @@ impl Shell {
                 && !self.focused_text_field() =>
             {
                 self.edit.cycle_enum(false);
+                true
+            }
+            "down" | "j" if self.focused_is_collection() => {
+                self.step_collection(true);
+                true
+            }
+            "up" | "k" if self.focused_is_collection() => {
+                self.step_collection(false);
                 true
             }
             "tab" | "down" => {
@@ -4800,12 +4892,17 @@ impl Shell {
                         let _ = self.edit.type_char(ch);
                         return true;
                     }
-                    // Collection letters (A, and the rest of the vim row) stay
-                    // available. Enums keep swallowing letters so they do not
-                    // filter the sidebar.
-                    return !self.focused_is_collection();
+                    // A focused list or an open menu keeps letters here.
+                    if self.focused_is_collection()
+                        || self.enum_open.is_some()
+                        || self.page_open.is_some()
+                    {
+                        let _ = ch;
+                        return true;
+                    }
+                    return false;
                 }
-                false
+                self.enum_open.is_some() || self.page_open.is_some()
             }
         }
     }
@@ -4992,22 +5089,54 @@ impl Shell {
     }
 
     fn toast_sub(&mut self, change: SubChange) {
-        let message = match change {
-            SubChange::Added => "Item added.",
-            SubChange::Removed => "Item removed.",
-            SubChange::MovedDown => "Moved item down.",
-            SubChange::MovedUp => "Moved item up.",
-            SubChange::AtMax(max) => {
-                self.toast(format!("Maximum {max} item(s)."));
-                return;
+        if let Some(message) = dd_siteforge_core::editform::sub_change_message(change) {
+            self.toast(message);
+        }
+    }
+
+    fn finish_collection(&mut self, change: SubChange) {
+        if matches!(
+            change,
+            SubChange::Added
+                | SubChange::Removed
+                | SubChange::MovedDown
+                | SubChange::MovedUp
+                | SubChange::Pasted
+        ) {
+            self.mark_open_draft_dirty();
+        }
+        self.toast_sub(change);
+    }
+
+    fn step_collection(&mut self, down: bool) {
+        use dd_siteforge_core::editform::SubStep;
+        match self.edit.step_item(down) {
+            SubStep::Moved => {}
+            SubStep::AtStart | SubStep::Empty if !down => self.edit.focus_prev(),
+            SubStep::AtEnd | SubStep::Empty => self.edit.focus_next(),
+            SubStep::AtStart => {}
+        }
+    }
+
+    fn yank_collection(&mut self) {
+        use dd_siteforge_core::editform::{ITEM_COPIED, NOTHING_TO_COPY};
+        match self.edit.yank_item() {
+            Some(item) => {
+                self.item_clip = Some(item);
+                self.toast(ITEM_COPIED);
             }
-            SubChange::AtMin(min) => {
-                self.toast(format!("Must keep at least {min} item(s)."));
-                return;
-            }
-            SubChange::Ignored => return,
+            None => self.toast(NOTHING_TO_COPY),
+        }
+    }
+
+    fn paste_collection(&mut self) {
+        use dd_siteforge_core::editform::NOTHING_TO_PASTE;
+        let Some(item) = self.item_clip.clone() else {
+            self.toast(NOTHING_TO_PASTE);
+            return;
         };
-        self.toast(message);
+        let change = self.edit.paste_item(&item);
+        self.finish_collection(change);
     }
 
     fn leave_draft(&mut self) {
@@ -7735,6 +7864,7 @@ impl Render for Shell {
         let family = gpui::SharedString::from(self.theme.fonts.ui.clone());
         let (sidebar_on, inspector_on) = self.docks(width);
         let outline_width = self.outline_content_width(width);
+        let grow_sidebar = self.zone == Zone::Sidebar && !self.chrome_takes_keys();
         let selected_target = self.target.clone();
         let save = self
             .document
@@ -7981,6 +8111,9 @@ impl Render for Shell {
         let image_drop = self.image_drop.clone();
         let show_backup_button = self.screen == Screen::Error && self.backup_available();
         let metrics = crate::density::metrics(self.settings.density);
+        let mut dock_metrics = metrics;
+        dock_metrics.sidebar_width = self.sidebar_draw_width(width);
+        dock_metrics.inspector_width = self.inspector_draw_width(width);
         let title_scroll = TitleScroll {
             index: self.title_hover.as_ref().map(|hover| hover.index),
             elapsed_ms: self
@@ -8129,7 +8262,7 @@ impl Render for Shell {
                             border_active,
                             text,
                             issues_pane,
-                            metrics,
+                            dock_metrics,
                             keyboard,
                             focus,
                             issues_h,
@@ -8141,6 +8274,9 @@ impl Render for Shell {
                             page_slugs,
                             image_drop,
                             self.page_open.clone(),
+                            grow_sidebar,
+                            metrics.sidebar_width,
+                            metrics.inspector_width,
                         ))
                     }),
             )
@@ -9899,12 +10035,16 @@ fn editor_body(
     page_slugs: Vec<String>,
     image_drop: Option<String>,
     page_open: Option<String>,
+    grow_sidebar: bool,
+    sidebar_slot: f32,
+    inspector_slot: f32,
 ) -> gpui::Div {
     let rows = sidebar.clone().map(|(rows, _)| rows).unwrap_or_default();
     let count = sidebar.clone().map(|(_, count)| count).unwrap_or_default();
     let outline = outline.unwrap_or_default();
     let (heading, cap) = caption.unwrap_or_default();
     let workspace = div()
+        .relative()
         .flex()
         .flex_1()
         .overflow_hidden()
@@ -9933,52 +10073,46 @@ fn editor_body(
             site_json.as_deref(),
         ))
         .when(inspector_on, |body| {
-            body.child(inspector_view(
-                cx,
-                view.as_ref(),
-                active_tab,
-                editing.as_ref(),
-                panel,
-                input,
-                secondary,
-                placeholder,
-                error,
-                border,
-                text,
-                metrics,
-                keyboard,
-                focus,
-                &family,
-                enum_open.as_deref(),
-                text_selection,
-                &page_slugs,
-                site_json.as_deref(),
-                image_drop.as_deref(),
-                page_open.as_deref(),
-                selected_target,
-            ))
+            body.child(div().w(px(inspector_slot)).h_full().flex_shrink_0())
+                .child(
+                    inspector_view(
+                        cx,
+                        view.as_ref(),
+                        active_tab,
+                        editing.as_ref(),
+                        panel,
+                        input,
+                        secondary,
+                        placeholder,
+                        error,
+                        border,
+                        text,
+                        metrics,
+                        keyboard,
+                        focus,
+                        &family,
+                        enum_open.as_deref(),
+                        text_selection,
+                        &page_slugs,
+                        site_json.as_deref(),
+                        image_drop.as_deref(),
+                        page_open.as_deref(),
+                        selected_target,
+                    )
+                    .occlude()
+                    .absolute()
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0)),
+                )
         });
     div()
+        .relative()
         .flex()
         .flex_1()
         .overflow_hidden()
         .when(sidebar_on, |body| {
-            body.child(sidebar_view(
-                cx,
-                &rows,
-                &count,
-                &filter,
-                sidebar_index,
-                panel,
-                selected,
-                secondary,
-                border,
-                accent,
-                metrics,
-                keyboard,
-                focus,
-                title_scroll,
-            ))
+            body.child(div().w(px(sidebar_slot)).h_full().flex_shrink_0())
         })
         .child(
             div()
@@ -9994,6 +10128,34 @@ fn editor_body(
                     ))
                 }),
         )
+        // The slot above keeps the resting width. The painted sidebar is wider
+        // when focused and covers the outline edge instead of shrinking it.
+        .when(sidebar_on, |body| {
+            body.child(
+                sidebar_view(
+                    cx,
+                    &rows,
+                    &count,
+                    &filter,
+                    sidebar_index,
+                    panel,
+                    selected,
+                    secondary,
+                    border,
+                    accent,
+                    metrics,
+                    keyboard,
+                    focus,
+                    title_scroll,
+                    grow_sidebar,
+                )
+                .occlude()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .bottom(px(0.0)),
+            )
+        })
 }
 
 fn issues_drawer(
@@ -10428,6 +10590,7 @@ fn sidebar_row(
     focus: gpui::Hsla,
     metrics: crate::density::Metrics,
     scroll: &TitleScroll,
+    wrap_selected: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let clip = crate::overflow::sidebar_row_layout(
         &row.label,
@@ -10437,7 +10600,10 @@ fn sidebar_row(
         metrics,
     );
     let is_page = matches!(row.target, SideTarget::Page(_));
-    let scrolls = crate::overflow::sidebar_scrolls(is_page, clip.truncated, scroll.reduced_motion);
+    let grow = wrap_selected && selected && clip.truncated;
+    let row_height = if grow { metrics.row * 2.0 } else { clip.height };
+    let scrolls =
+        !grow && crate::overflow::sidebar_scrolls(is_page, clip.truncated, scroll.reduced_motion);
     let hovering = scroll.index == Some(index);
     let phase = if scrolls {
         crate::overflow::scroll_phase(
@@ -10453,7 +10619,16 @@ fn sidebar_row(
     let shown = clip.shown.clone();
     let tip = clip.tooltip.clone();
     let travel = clip.travel_px;
-    let title = if matches!(phase, crate::overflow::ScrollPhase::Rest) {
+    let title = if grow {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .overflow_hidden()
+            .whitespace_normal()
+            .child(label.clone())
+            .into_any_element()
+    } else if matches!(phase, crate::overflow::ScrollPhase::Rest) {
         div()
             .flex_1()
             .min_w(px(0.0))
@@ -10503,10 +10678,11 @@ fn sidebar_row(
     };
     div()
         .id(("side", index))
-        .h(px(clip.height))
+        .h(px(row_height))
         .overflow_hidden()
         .flex()
-        .items_center()
+        .when(grow, |row| row.items_start())
+        .when(!grow, |row| row.items_center())
         .pl(px(
             metrics.tree_indent * row.depth as f32 + crate::overflow::ROW_PAD_LEFT
         ))
@@ -10566,6 +10742,7 @@ fn sidebar_view(
     keyboard: bool,
     focus: gpui::Hsla,
     scroll: TitleScroll,
+    grow_selected: bool,
 ) -> gpui::Div {
     div()
         .w(px(metrics.sidebar_width))
@@ -10627,6 +10804,7 @@ fn sidebar_view(
                         focus,
                         metrics,
                         &scroll,
+                        grow_selected,
                     )
                 })),
         )
@@ -11495,12 +11673,15 @@ fn inspector_view(
     selected_target: &Target,
 ) -> gpui::Stateful<gpui::Div> {
     let Some(view) = view else {
-        return div().id("inspector-empty").w(px(360.0)).bg(panel);
+        return div()
+            .id("inspector-empty")
+            .w(px(metrics.inspector_width))
+            .bg(panel);
     };
     if view.empty {
         return div()
             .id("inspector-none")
-            .w(px(360.0))
+            .w(px(metrics.inspector_width))
             .h_full()
             .bg(panel)
             .border_l_1()
@@ -11514,7 +11695,7 @@ fn inspector_view(
     }
     div()
         .id("inspector-fields")
-        .w(px(360.0))
+        .w(px(metrics.inspector_width))
         .h_full()
         .bg(panel)
         .border_l_1()
@@ -12131,7 +12312,7 @@ fn collection_field_view(
         family,
     );
     let rows: Vec<String> = if field.value.trim().is_empty() {
-        vec!["(no items; press A to add)".to_string()]
+        vec!["(no items; Ctrl+A to add)".to_string()]
     } else {
         field.value.lines().map(str::to_string).collect()
     };

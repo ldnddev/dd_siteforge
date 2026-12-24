@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::component_kind::{ComponentKind, InsertRegion};
 use crate::controls::{MarkdownInsert, apply_markdown_insert};
 use crate::cursor::{self, Cursor};
-use crate::editform::{EditFormState, FieldKind, SubChange};
+use crate::editform::{EditFormState, FieldKind, SubChange, SubStep};
 use crate::edits;
 use crate::history::GuiUndoHistory;
 use crate::model::{Site, slug_from_title};
@@ -573,6 +573,27 @@ impl GuiEdit {
 
     pub fn move_item(&mut self, down: bool) -> SubChange {
         self.sub_change(|state, id| state.move_selected_sub_item(&id, down))
+    }
+
+    pub fn step_item(&mut self, down: bool) -> SubStep {
+        let Some(draft) = self.active_mut() else {
+            return SubStep::Empty;
+        };
+        let Some(id) = focused_subform_id(&draft.state) else {
+            return SubStep::Empty;
+        };
+        draft.state.step_selected_sub_item(&id, down)
+    }
+
+    pub fn yank_item(&self) -> Option<EditFormState> {
+        let draft = self.active()?;
+        let id = focused_subform_id(&draft.state)?;
+        draft.state.yank_selected_sub_item(&id)
+    }
+
+    pub fn paste_item(&mut self, item: &EditFormState) -> SubChange {
+        let item = item.clone();
+        self.sub_change(move |state, id| state.paste_sub_item(&id, &item))
     }
 
     pub fn drag_item(&mut self, from: usize, to: usize) -> bool {
@@ -1411,6 +1432,58 @@ mod tests {
             }
             _ => panic!("hero"),
         }
+    }
+
+    #[test]
+    fn yank_and_paste_follow_the_focused_list() {
+        let mut site = Site::starter();
+        edits::insert_page_component(&mut site, 0, 1, 0, 0, ComponentKind::Card).unwrap();
+        let mut edit = GuiEdit::new();
+        let state = component_to_form_state(&site.pages[0].nodes[1].clone().section_component(0))
+            .expect("card form");
+        edit.open(
+            "card",
+            Cursor::PageComponent {
+                page: 0,
+                node: 1,
+                col: 0,
+                comp: 0,
+                items: Vec::new(),
+            },
+            state,
+        );
+        assert!(edit.focus_field("items"));
+        let yanked = edit.yank_item().expect("card item");
+        assert_eq!(edit.paste_item(&yanked), SubChange::Pasted);
+        assert_eq!(edit.paste_item(&yanked), SubChange::Pasted);
+        assert_eq!(edit.active().unwrap().state.sub_state["items"].len(), 3);
+        assert_eq!(edit.step_item(false), SubStep::Moved);
+        assert_eq!(edit.step_item(false), SubStep::Moved);
+        assert_eq!(edit.step_item(false), SubStep::AtStart);
+
+        edits::insert_page_component(&mut site, 0, 1, 0, 0, ComponentKind::Accordion).unwrap();
+        let PageNode::Section(section) = &site.pages[0].nodes[1] else {
+            panic!("section");
+        };
+        let accordion_component = section.columns[0]
+            .components
+            .iter()
+            .find(|component| matches!(component, SectionComponent::Accordion(_)))
+            .expect("accordion");
+        let accordion = component_to_form_state(accordion_component).unwrap();
+        edit.open(
+            "accordion",
+            Cursor::PageComponent {
+                page: 0,
+                node: 1,
+                col: 0,
+                comp: 0,
+                items: Vec::new(),
+            },
+            accordion,
+        );
+        assert!(edit.focus_field("items"));
+        assert_eq!(edit.paste_item(&yanked), SubChange::WrongList);
     }
 
     #[test]

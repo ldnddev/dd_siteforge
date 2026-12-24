@@ -31,6 +31,10 @@ impl App {
             }
         }
 
+        if self.subform_list_chord(&key) {
+            return Some(ModalResult::Continue);
+        }
+
         if self.form_command_bubbles(&key) {
             return None;
         }
@@ -197,12 +201,15 @@ impl App {
         if is_subform {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k')
-                    if !matches!(key.code, KeyCode::Char(_))
-                        || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && (!matches!(key.code, KeyCode::Char(_))
+                            || !key.modifiers.contains(KeyModifiers::SHIFT)) =>
                 {
-                    let selected = state.selected_sub_item.get(field_id).copied().unwrap_or(0);
-                    let items_len = state.sub_state.get(field_id).map(|v| v.len()).unwrap_or(0);
-                    if items_len == 0 || selected == 0 {
+                    let leave = matches!(
+                        state.step_selected_sub_item(field_id, false),
+                        editform::SubStep::AtStart | editform::SubStep::Empty
+                    );
+                    if leave {
                         state.clear_invalid_on_leave(
                             state.focused_field,
                             &mut self.form_invalid_field_ids,
@@ -211,24 +218,19 @@ impl App {
                         *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
                         *cursor_pos =
                             text_end(state.get(state.form.fields[state.focused_field].id));
-                    } else {
-                        state
-                            .selected_sub_item
-                            .insert(field_id.to_string(), selected - 1);
                     }
                     return Some(ModalResult::Continue);
                 }
                 KeyCode::Down | KeyCode::Char('j')
-                    if !matches!(key.code, KeyCode::Char(_))
-                        || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && (!matches!(key.code, KeyCode::Char(_))
+                            || !key.modifiers.contains(KeyModifiers::SHIFT)) =>
                 {
-                    let selected = state.selected_sub_item.get(field_id).copied().unwrap_or(0);
-                    let items_len = state.sub_state.get(field_id).map(|v| v.len()).unwrap_or(0);
-                    if selected + 1 < items_len {
-                        state
-                            .selected_sub_item
-                            .insert(field_id.to_string(), selected + 1);
-                    } else {
+                    let leave = matches!(
+                        state.step_selected_sub_item(field_id, true),
+                        editform::SubStep::AtEnd | editform::SubStep::Empty
+                    );
+                    if leave {
                         state.clear_invalid_on_leave(
                             state.focused_field,
                             &mut self.form_invalid_field_ids,
@@ -635,8 +637,8 @@ impl App {
         )
     }
 
-    /// Global chords (Preview, Build, pane toggles) leave the form and run
-    /// from the core table. Save and Undo stay inside the form.
+    /// A few global chords leave the form. Pane focus, the palette, and list
+    /// edits stay here so they cannot change the panels under the modal.
     fn form_command_bubbles(&self, key: &event::KeyEvent) -> bool {
         use dd_siteforge_core::commands::{Command, Hit, Query, Surface, lookup};
         let Some(owned) = super::super::keys::event_chord(key) else {
@@ -651,7 +653,125 @@ impl App {
         }) else {
             return false;
         };
-        !matches!(command, Command::Save | Command::Undo | Command::Open)
+        matches!(
+            command,
+            Command::Export
+                | Command::Preview
+                | Command::RefreshPreview
+                | Command::Validate
+                | Command::ToggleIssues
+                | Command::Help
+                | Command::Theme
+                | Command::Find
+                | Command::BuildAssets
+                | Command::PageHealth
+                | Command::Redo
+                | Command::Quit
+                | Command::NewSite
+        )
+    }
+
+    fn focused_subform_field_id(&self) -> Option<&'static str> {
+        let Modal::FormEdit { state, .. } = self.modal.as_ref()? else {
+            return None;
+        };
+        let field = state.focused()?;
+        matches!(field.kind, editform::FieldKind::SubForm { .. }).then_some(field.id)
+    }
+
+    /// Ctrl+A/D/J/K and y/p while a subform list is focused.
+    fn subform_list_chord(&mut self, key: &event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let Some(field_id) = self.focused_subform_field_id() else {
+            return false;
+        };
+        let field_id = field_id.to_string();
+        let only_ctrl = key.modifiers == KeyModifiers::CONTROL;
+        let plain = key.modifiers == KeyModifiers::NONE;
+        enum Act {
+            Add,
+            Delete,
+            Down,
+            Up,
+            Yank,
+            Paste,
+        }
+        let act = match key.code {
+            KeyCode::Char('a' | 'A') if only_ctrl => Act::Add,
+            KeyCode::Char('d' | 'D') if only_ctrl => Act::Delete,
+            KeyCode::Char('j' | 'J') if only_ctrl => Act::Down,
+            KeyCode::Char('k' | 'K') if only_ctrl => Act::Up,
+            KeyCode::Char('y') if plain => Act::Yank,
+            KeyCode::Char('p') if plain => Act::Paste,
+            _ => return false,
+        };
+        match act {
+            Act::Add => {
+                let change = self.map_open_form(|state| state.add_selected_sub_item(&field_id));
+                self.note_sub_change(change);
+            }
+            Act::Delete => {
+                let change = self.map_open_form(|state| state.remove_selected_sub_item(&field_id));
+                self.note_sub_change(change);
+            }
+            Act::Down => {
+                let change =
+                    self.map_open_form(|state| state.move_selected_sub_item(&field_id, true));
+                self.note_sub_change(change);
+            }
+            Act::Up => {
+                let change =
+                    self.map_open_form(|state| state.move_selected_sub_item(&field_id, false));
+                self.note_sub_change(change);
+            }
+            Act::Yank => {
+                let yanked = {
+                    let Some(Modal::FormEdit { state, .. }) = self.modal.as_ref() else {
+                        return true;
+                    };
+                    state.yank_selected_sub_item(&field_id)
+                };
+                match yanked {
+                    Some(item) => {
+                        self.item_clipboard = Some(item);
+                        self.push_toast(ToastLevel::Info, editform::ITEM_COPIED);
+                    }
+                    None => self.push_toast(ToastLevel::Info, editform::NOTHING_TO_COPY),
+                }
+            }
+            Act::Paste => {
+                let Some(item) = self.item_clipboard.clone() else {
+                    self.push_toast(ToastLevel::Info, editform::NOTHING_TO_PASTE);
+                    return true;
+                };
+                let change = self.map_open_form(|state| state.paste_sub_item(&field_id, &item));
+                self.note_sub_change(change);
+            }
+        }
+        true
+    }
+
+    fn map_open_form(
+        &mut self,
+        op: impl FnOnce(&mut editform::EditFormState) -> editform::SubChange,
+    ) -> editform::SubChange {
+        let Some(Modal::FormEdit { state, .. }) = self.modal.as_mut() else {
+            return editform::SubChange::Ignored;
+        };
+        op(state)
+    }
+
+    fn note_sub_change(&mut self, change: editform::SubChange) {
+        let Some(message) = editform::sub_change_message(change) else {
+            return;
+        };
+        let level = match change {
+            editform::SubChange::AtMax(_)
+            | editform::SubChange::AtMin(_)
+            | editform::SubChange::WrongList => ToastLevel::Warning,
+            _ => ToastLevel::Success,
+        };
+        self.push_toast(level, message);
     }
 
     /// Forget required-field outlines when a different form becomes active.

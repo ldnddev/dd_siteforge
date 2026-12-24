@@ -277,10 +277,24 @@ impl App {
                 Constraint::Length(1), // FOOTER (fixed, decluttered keys only)
             ])
             .split(frame.area());
+        let body_w = root[1].width;
+        let resting_left = body_w / 4;
+        let widen_sidebar = self.details_open
+            && self.modal.is_none()
+            && self.overlay.is_none()
+            && matches!(
+                self.selected_sidebar_section,
+                SidebarSection::Regions | SidebarSection::Pages | SidebarSection::Layouts
+            );
+        let left_w = if self.details_open {
+            dd_siteforge_core::panels::focused_panel_cols(body_w, resting_left, widen_sidebar)
+        } else {
+            body_w
+        };
         let main = Layout::default()
             .direction(Direction::Horizontal)
             .constraints(if self.details_open {
-                [Constraint::Percentage(25), Constraint::Percentage(75)]
+                [Constraint::Length(left_w), Constraint::Min(0)]
             } else {
                 [Constraint::Percentage(100), Constraint::Length(0)]
             })
@@ -347,8 +361,23 @@ impl App {
             0
         };
         let remaining = (main[0].height as usize).saturating_sub(regions_height);
-        let pages_cap = remaining.saturating_sub(1 + 2).clamp(1, 10);
-        let pages_height = 2 + visible_page_count.clamp(1, pages_cap);
+        let pages_focused = self.modal.is_none()
+            && self.overlay.is_none()
+            && self.selected_sidebar_section == SidebarSection::Pages;
+        let layouts_focused = self.modal.is_none()
+            && self.overlay.is_none()
+            && self.selected_sidebar_section == SidebarSection::Layouts;
+        let pages_cap = if pages_focused {
+            let floor = (regions_height as u16).saturating_add(6);
+            let rows = dd_siteforge_core::panels::focused_panel_rows(main[0].height, 12, floor);
+            usize::from(rows.saturating_sub(2).max(1))
+        } else if layouts_focused {
+            4
+        } else {
+            remaining.saturating_sub(1 + 2).clamp(1, 10)
+        };
+        let available = remaining.max(3);
+        let pages_height = (2 + visible_page_count.clamp(1, pages_cap)).min(available);
 
         let sidebar = Layout::default()
             .direction(Direction::Vertical)

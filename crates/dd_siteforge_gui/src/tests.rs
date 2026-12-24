@@ -1712,6 +1712,99 @@ fn opening_a_child_page_expands_only_its_ancestors(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn collection_keys_edit_the_list_and_leave_the_outline_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    let mut site = Site::starter();
+    dd_siteforge_core::edits::insert_page_component(
+        &mut site,
+        0,
+        1,
+        0,
+        0,
+        dd_siteforge_core::component_kind::ComponentKind::Card,
+    )
+    .unwrap();
+    let PageNode::Section(section) = &mut site.pages[0].nodes[1] else {
+        panic!("section");
+    };
+    let SectionComponent::Card(card) = &mut section.columns[0].components[0] else {
+        panic!("card");
+    };
+    card.items[0].child_title = "Alpha".to_string();
+    card.items.push(card.items[0].clone());
+    card.items[1].child_title = "Beta".to_string();
+    save_site(&path, &site).unwrap();
+
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, _| {
+        shell.select_outline_label("dd-card");
+        shell.focus_inspector_field("parent_width");
+        shell.handle_key("ctrl-a");
+        shell.handle_key("y");
+        let typed = shell.visible_text();
+        assert!(typed.contains("editing parent_width"), "{typed}");
+        assert!(
+            typed.contains('\n') && typed.lines().any(|line| line == "y"),
+            "{typed}"
+        );
+        assert!(!typed.contains("Item added."), "{typed}");
+
+        shell.focus_inspector_field("items");
+        let listed = shell.visible_text();
+        assert!(listed.contains("> 1. Alpha"), "{listed}");
+        assert!(listed.contains("  2. Beta"), "{listed}");
+
+        shell.handle_key("ctrl-a");
+        let added = shell.visible_text();
+        assert!(added.contains("Item added."), "{added}");
+        assert!(added.contains("> 2."), "{added}");
+        assert!(!added.contains("Command palette"), "{added}");
+        assert!(added.contains("dd-card"), "{added}");
+
+        shell.handle_key("y");
+        assert!(shell.visible_text().contains("Item copied."));
+        shell.handle_key("p");
+        assert!(shell.visible_text().contains("Item pasted."));
+        shell.handle_key("ctrl-k");
+        let moved = shell.visible_text();
+        assert!(moved.contains("Moved item up."), "{moved}");
+        assert!(!moved.contains("Command palette"), "{moved}");
+        shell.handle_key("ctrl-d");
+        assert!(shell.visible_text().contains("Item removed."));
+        shell.handle_key("d");
+        let kept = shell.visible_text();
+        assert!(kept.contains("dd-card"), "{kept}");
+        assert!(!kept.contains("Deleted"), "{kept}");
+    });
+}
+
+#[gpui::test]
+fn focused_panels_widen_and_a_palette_keeps_the_resting_width(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site.json");
+    save_site(&path, &Site::starter()).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(path)));
+    shell.update(cx, |shell, _| {
+        assert_eq!(shell.testing_sidebar_width(1280.0), 280.0);
+        assert_eq!(shell.testing_sidebar_width(600.0), 280.0);
+        shell.handle_key("ctrl-1");
+        assert_eq!(shell.testing_sidebar_width(1280.0), 448.0);
+        assert_eq!(shell.testing_sidebar_width(600.0), 280.0);
+        shell.handle_key("ctrl-2");
+        assert_eq!(shell.testing_sidebar_width(1280.0), 280.0);
+        shell.focus_inspector();
+        assert_eq!(shell.testing_inspector_width(1280.0), 448.0);
+        assert_eq!(shell.testing_sidebar_width(1280.0), 280.0);
+        shell.handle_key("ctrl-1");
+        shell.handle_key("ctrl-k");
+        let text = shell.visible_text();
+        assert!(text.contains("Command palette"), "{text}");
+        assert_eq!(shell.testing_sidebar_width(1280.0), 280.0);
+    });
+}
+
+#[gpui::test]
 fn card_items_are_separate_rows_and_open_for_edit(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("site.json");

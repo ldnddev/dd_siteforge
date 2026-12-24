@@ -217,6 +217,8 @@ pub(super) struct App {
     awaiting_site: bool,
     /// Copied tree grain for `y` / `p`. Session-only, not persisted.
     clipboard: Option<Clipboard>,
+    /// Copied subform item for `y` / `p` inside a list. Separate from the tree grain.
+    item_clipboard: Option<dd_siteforge_core::editform::EditFormState>,
     /// Index of a page inserted by the add-page flow and not yet confirmed
     /// with Ctrl+S on the HEAD form. Esc discards it.
     creating_page_idx: Option<usize>,
@@ -392,6 +394,7 @@ impl App {
             build_rx: None,
             awaiting_site: false,
             clipboard: None,
+            item_clipboard: None,
             creating_page_idx: None,
             toasts: Vec::new(),
             list_area: Rect::default(),

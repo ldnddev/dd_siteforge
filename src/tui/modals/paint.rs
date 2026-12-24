@@ -209,7 +209,10 @@ impl App {
         let focused_is_textarea =
             matches!(focused_kind, Some(editform::FieldKind::Textarea { .. }));
         let focused_is_enum = matches!(focused_kind, Some(editform::FieldKind::Enum { .. }));
-        let help_text = if focused_is_textarea {
+        let focused_is_subform = matches!(focused_kind, Some(editform::FieldKind::SubForm { .. }));
+        let help_text = if focused_is_subform {
+            "Ctrl+A: add | Ctrl+D: delete | Ctrl+J/K: move | y: yank | p: paste | Enter: edit | Esc: cancel"
+        } else if focused_is_textarea {
             "Tab: fields | Ctrl+E: expand | Ctrl+S: save | Ctrl+Z: undo | Esc: cancel"
         } else if focused_is_enum {
             "Tab: fields | Left/Right: choices | Ctrl+S: save | Ctrl+Z: undo | Esc: cancel"
@@ -712,9 +715,9 @@ impl App {
                 let items = state.sub_state.get(field.id).cloned().unwrap_or_default();
                 let selected = state.selected_sub_item.get(field.id).copied().unwrap_or(0);
                 let mut lines: Vec<String> = Vec::new();
-                lines.push(format!("{} item(s) — Enter edit", items.len()));
+                lines.push(format!("{} item(s) — Ctrl+A add · Enter edit", items.len()));
                 if items.is_empty() {
-                    lines.push("  (no items)".to_string());
+                    lines.push("  (Ctrl+A to add)".to_string());
                 } else {
                     for (i, item) in items.iter().enumerate() {
                         let summary = item

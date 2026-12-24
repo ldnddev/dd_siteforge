@@ -103,8 +103,8 @@ pub struct EditFormState {
     /// `form` is the SubForm's item template.
     pub sub_state: HashMap<String, Vec<EditFormState>>,
     /// For each `SubForm` field, which item index is currently highlighted
-    /// in the summary list (used by Up/Down/A/X/Enter when focus is on the
-    /// SubForm field).
+    /// in the summary list. j/k and the arrows move the highlight. Ctrl+A adds,
+    /// Ctrl+D deletes, Ctrl+J/K reorder, and y/p copy an item.
     pub selected_sub_item: HashMap<String, usize>,
     pub focused_field: usize,
     /// (row, col) cursor inside a `Textarea` field; only meaningful when
@@ -409,6 +409,93 @@ impl EditFormState {
         self.selected_sub_item.insert(field_id.to_string(), to);
         true
     }
+
+    /// Move the highlight one row. At either end the caller leaves the field.
+    pub fn step_selected_sub_item(&mut self, field_id: &str, down: bool) -> SubStep {
+        let len = self
+            .sub_state
+            .get(field_id)
+            .map(|items| items.len())
+            .unwrap_or(0);
+        if len == 0 {
+            return SubStep::Empty;
+        }
+        let selected = self.selected_sub_item.get(field_id).copied().unwrap_or(0);
+        if selected >= len {
+            self.selected_sub_item.insert(field_id.to_string(), len - 1);
+            return SubStep::Moved;
+        }
+        if down {
+            if selected + 1 >= len {
+                return SubStep::AtEnd;
+            }
+            self.selected_sub_item
+                .insert(field_id.to_string(), selected + 1);
+        } else if selected == 0 {
+            return SubStep::AtStart;
+        } else {
+            self.selected_sub_item
+                .insert(field_id.to_string(), selected - 1);
+        }
+        SubStep::Moved
+    }
+
+    /// Copy of the highlighted item. The caller keeps the session clipboard.
+    pub fn yank_selected_sub_item(&self, field_id: &str) -> Option<EditFormState> {
+        let selected = self.selected_sub_item.get(field_id).copied().unwrap_or(0);
+        self.sub_state.get(field_id)?.get(selected).cloned()
+    }
+
+    /// Insert a clone of `item` after the highlight. The item's form must be
+    /// this list's template. Yank can be pasted more than once.
+    pub fn paste_sub_item(&mut self, field_id: &str, item: &EditFormState) -> SubChange {
+        let Some(field) = self.form.fields.iter().find(|field| field.id == field_id) else {
+            return SubChange::Ignored;
+        };
+        let FieldKind::SubForm {
+            template,
+            max_items,
+            ..
+        } = field.kind
+        else {
+            return SubChange::Ignored;
+        };
+        if !std::ptr::eq(item.form, template) {
+            return SubChange::WrongList;
+        }
+        let items_len = self
+            .sub_state
+            .get(field_id)
+            .map(|items| items.len())
+            .unwrap_or(0);
+        if let Some(max) = max_items {
+            if items_len >= max {
+                return SubChange::AtMax(max);
+            }
+        }
+        let selected = self.selected_sub_item.get(field_id).copied().unwrap_or(0);
+        let insert_at = if items_len == 0 {
+            0
+        } else {
+            (selected + 1).min(items_len)
+        };
+        self.sub_state
+            .entry(field_id.to_string())
+            .or_default()
+            .insert(insert_at, item.clone());
+        self.selected_sub_item
+            .insert(field_id.to_string(), insert_at);
+        SubChange::Pasted
+    }
+}
+
+/// Highlight moved, or the caller should leave the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubStep {
+    Moved,
+    AtStart,
+    AtEnd,
+    Empty,
 }
 
 /// Result of a collection add, remove, or move. Toasts stay in the frontend.
@@ -418,9 +505,31 @@ pub enum SubChange {
     Removed,
     MovedDown,
     MovedUp,
+    Pasted,
     AtMax(usize),
     AtMin(usize),
+    /// The yanked item belongs to a different list template.
+    WrongList,
     Ignored,
+}
+
+pub const ITEM_COPIED: &str = "Item copied.";
+pub const NOTHING_TO_COPY: &str = "Nothing to copy.";
+pub const NOTHING_TO_PASTE: &str = "Nothing to paste.";
+
+/// Toast text for a collection change. `None` stays quiet.
+pub fn sub_change_message(change: SubChange) -> Option<String> {
+    Some(match change {
+        SubChange::Added => "Item added.".to_string(),
+        SubChange::Removed => "Item removed.".to_string(),
+        SubChange::MovedDown => "Moved item down.".to_string(),
+        SubChange::MovedUp => "Moved item up.".to_string(),
+        SubChange::Pasted => "Item pasted.".to_string(),
+        SubChange::AtMax(max) => format!("Maximum {max} item(s)."),
+        SubChange::AtMin(min) => format!("Must keep at least {min} item(s)."),
+        SubChange::WrongList => "That item belongs to a different list.".to_string(),
+        SubChange::Ignored => return None,
+    })
 }
 
 // Shared option lists reused by several forms.
@@ -688,6 +797,47 @@ mod tests {
         state.set("sal", "no-animation");
         assert!(!visible(&state, "sal_duration"));
         assert!(!visible(&state, "sal_delay"));
+    }
+
+    #[test]
+    fn yank_paste_stays_on_the_same_list_and_step_stops_at_the_ends() {
+        let mut card = EditFormState::new(&CARD_FORM);
+        assert_eq!(card.add_selected_sub_item("items"), SubChange::Added);
+        card.sub_state.get_mut("items").unwrap()[0].set("child_title", "Alpha");
+        assert_eq!(card.add_selected_sub_item("items"), SubChange::Added);
+        card.sub_state.get_mut("items").unwrap()[1].set("child_title", "Beta");
+        assert_eq!(card.step_selected_sub_item("items", true), SubStep::AtEnd);
+        assert_eq!(card.step_selected_sub_item("items", false), SubStep::Moved);
+        assert_eq!(card.selected_sub_item["items"], 0);
+        assert_eq!(
+            card.step_selected_sub_item("items", false),
+            SubStep::AtStart
+        );
+        let yanked = card.yank_selected_sub_item("items").unwrap();
+        assert_eq!(yanked.get("child_title"), "Alpha");
+        assert_eq!(card.paste_sub_item("items", &yanked), SubChange::Pasted);
+        assert_eq!(card.paste_sub_item("items", &yanked), SubChange::Pasted);
+        let titles: Vec<_> = card.sub_state["items"]
+            .iter()
+            .map(|item| item.get("child_title").to_string())
+            .collect();
+        assert_eq!(titles, vec!["Alpha", "Alpha", "Alpha", "Beta"]);
+
+        let mut accordion = EditFormState::new(&ACCORDION_FORM);
+        assert_eq!(
+            accordion.paste_sub_item("items", &yanked),
+            SubChange::WrongList
+        );
+        assert!(accordion.sub_state["items"].is_empty());
+        assert_eq!(
+            sub_change_message(SubChange::WrongList).as_deref(),
+            Some("That item belongs to a different list.")
+        );
+        assert_eq!(
+            sub_change_message(SubChange::Pasted).as_deref(),
+            Some("Item pasted.")
+        );
+        assert_eq!(sub_change_message(SubChange::Ignored), None);
     }
 
     #[test]
