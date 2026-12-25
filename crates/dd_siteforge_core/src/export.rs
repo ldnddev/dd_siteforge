@@ -550,7 +550,7 @@ fn write_sitemap(site: &Site, output_dir: &Path) -> anyhow::Result<()> {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 "#,
     );
-    let lastmod = utc_date_ymd();
+    let exported_on = utc_date_ymd();
     for page in &site.pages {
         if matches!(
             page.head.robots,
@@ -560,6 +560,10 @@ fn write_sitemap(site: &Site, output_dir: &Path) -> anyhow::Result<()> {
         }
         let path = page_public_path(&page.slug, site.pretty_urls);
         let loc = absolute_url(site.base_url.as_deref(), &path).unwrap_or(path);
+        let lastmod = page
+            .head
+            .dated_lastmod()
+            .unwrap_or_else(|| exported_on.clone());
         body.push_str("  <url>\n    <loc>");
         body.push_str(&xml_escape(&loc));
         body.push_str("</loc>\n    <lastmod>");
@@ -616,6 +620,8 @@ fn not_found_page() -> Page {
             canonical_url: None,
             robots: RobotsDirective::NoindexNofollow,
             schema_type: SchemaType::WebPage,
+            publish_date: None,
+            modified_date: None,
             og_title: None,
             og_description: None,
             og_image: None,
@@ -850,6 +856,46 @@ mod tests {
         export_site(&Site::starter(), &out, Some(&root)).expect("export");
         assert!(out.join("assets/images/hero.jpg").exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn sitemap_lastmod_prefers_updated_then_publish_date() {
+        let out = tmp_dir("dd_export_lastmod");
+        let mut site = Site::starter();
+        site.base_url = Some("https://ex.com".to_string());
+        site.author_name = Some("Ada".to_string());
+        let mut post = Page::from_template("Post", crate::model::PageTemplate::BlogPost);
+        post.slug = "blog/post".to_string();
+        post.head.publish_date = Some("2026-01-29".to_string());
+        post.head.modified_date = Some("2026-02-02".to_string());
+        let mut older = Page::from_template("Older", crate::model::PageTemplate::BlogPost);
+        older.slug = "blog/older".to_string();
+        older.head.publish_date = Some("2025-05-01".to_string());
+        older.head.modified_date = None;
+        site.pages.push(post);
+        site.pages.push(older);
+        export_site(&site, &out, None).expect("export");
+        let map = fs::read_to_string(out.join("sitemap.xml")).unwrap();
+        assert!(
+            map.contains(
+                "<loc>https://ex.com/blog/post.html</loc>\n    <lastmod>2026-02-02</lastmod>"
+            ),
+            "{map}"
+        );
+        assert!(
+            map.contains(
+                "<loc>https://ex.com/blog/older.html</loc>\n    <lastmod>2025-05-01</lastmod>"
+            ),
+            "{map}"
+        );
+        let today = crate::model::utc_date_ymd();
+        assert!(
+            map.contains(&format!(
+                "<loc>https://ex.com/</loc>\n    <lastmod>{today}</lastmod>"
+            )),
+            "{map}"
+        );
+        std::fs::remove_dir_all(&out).ok();
     }
 
     #[test]

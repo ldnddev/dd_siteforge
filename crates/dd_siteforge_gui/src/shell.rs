@@ -13,7 +13,9 @@ use dd_siteforge_core::export::join_inside;
 use dd_siteforge_core::gui_edit::{Commit, GuiEdit};
 use dd_siteforge_core::health::page_health;
 use dd_siteforge_core::issue::{Issue, IssueNode};
-use dd_siteforge_core::model::{Page, PageTemplate, Site, page_file_name, page_parent_index};
+use dd_siteforge_core::model::{
+    PAGE_TEMPLATE_LABELS, Page, PageTemplate, Site, page_file_name, page_parent_index,
+};
 use dd_siteforge_core::serve::{self, StaticServer};
 use dd_siteforge_core::session;
 use dd_siteforge_core::storage::{self, checkpoint_path};
@@ -47,8 +49,6 @@ use crate::preview;
 use crate::publish::{self, PreviewChrome, PreviewView};
 use crate::settings::GuiSettings;
 use crate::theme_load::LiveTheme;
-
-const TEMPLATES: [&str; 4] = ["Blank", "Hero only", "Hero + Section", "Duplicate current"];
 
 pub struct ShellOptions {
     pub path: Option<PathBuf>,
@@ -1285,7 +1285,7 @@ impl Shell {
         }
         if self.template_open {
             lines.push("New page — choose template".to_string());
-            for name in TEMPLATES {
+            for name in PAGE_TEMPLATE_LABELS {
                 lines.push(name.to_string());
             }
         }
@@ -1684,9 +1684,13 @@ impl Shell {
                 self.toast("Add page cancelled.");
             }
             "up" if self.template_index > 0 => self.template_index -= 1,
-            "down" if self.template_index + 1 < TEMPLATES.len() => self.template_index += 1,
+            "down" if self.template_index + 1 < PAGE_TEMPLATE_LABELS.len() => {
+                self.template_index += 1
+            }
             "k" if self.settings.vim_keys && self.template_index > 0 => self.template_index -= 1,
-            "j" if self.settings.vim_keys && self.template_index + 1 < TEMPLATES.len() => {
+            "j" if self.settings.vim_keys
+                && self.template_index + 1 < PAGE_TEMPLATE_LABELS.len() =>
+            {
                 self.template_index += 1
             }
             "g" if self.settings.vim_keys => self.template_index = 0,
@@ -2087,6 +2091,7 @@ impl Shell {
                 .get(self.page_index)
                 .map(Page::duplicate_from)
                 .unwrap_or_else(|| Page::from_template("", PageTemplate::Blank)),
+            4 => Page::from_template("", PageTemplate::BlogPost),
             _ => Page::from_template("", PageTemplate::Blank),
         };
         dedup_page(&doc.site.pages, &mut page);
@@ -12867,19 +12872,24 @@ fn template_sheet(
                 .border_1()
                 .border_color(border)
                 .child("New page — choose template")
-                .children(TEMPLATES.iter().enumerate().map(|(index, name)| {
-                    div()
-                        .id(("template", index))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .when(index == selected, |row| row.bg(selected_bg))
-                        .child(*name)
-                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
-                            shell.template_index = index;
-                            shell.commit_template();
-                            cx.notify();
-                        }))
-                })),
+                .children(
+                    PAGE_TEMPLATE_LABELS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| {
+                            div()
+                                .id(("template", index))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .when(index == selected, |row| row.bg(selected_bg))
+                                .child(*name)
+                                .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
+                                    shell.template_index = index;
+                                    shell.commit_template();
+                                    cx.notify();
+                                }))
+                        }),
+                ),
         )
 }
 

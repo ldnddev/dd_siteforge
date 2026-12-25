@@ -25,6 +25,19 @@ pub struct Site {
     /// GA4 measurement id (`G-` plus letters and digits). Empty omits the consent tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ga_measurement_id: Option<String>,
+    /// Person name written on Article and BlogPosting pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    /// Person `url` on Article and BlogPosting pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_url: Option<String>,
+    /// Person `@id` on Article and BlogPosting pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    /// Publisher `@id`. When set, Article and BlogPosting pages reference it
+    /// instead of emitting a new Organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_id: Option<String>,
     /// When true, non-home pages export to `{slug}/index.html` (pretty URLs).
     /// Nested slugs like `blog/entry` always create folders.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -925,6 +938,12 @@ pub struct DdHead {
     pub robots: RobotsDirective,
     #[serde(default = "default_head_schema_type")]
     pub schema_type: SchemaType,
+    /// `YYYY-MM-DD`. Required when `schema_type` is Article or BlogPosting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_date: Option<String>,
+    /// `YYYY-MM-DD`. Export uses `publish_date` when this is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_date: Option<String>,
     pub og_title: Option<String>,
     pub og_description: Option<String>,
     pub og_image: Option<String>,
@@ -950,6 +969,14 @@ impl DdHead {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| self.title.trim())
+    }
+
+    /// Updated date when it is a real day, otherwise the publish date.
+    pub fn dated_lastmod(&self) -> Option<String> {
+        self.modified_date
+            .as_deref()
+            .and_then(parse_calendar_date)
+            .or_else(|| self.publish_date.as_deref().and_then(parse_calendar_date))
     }
 }
 
@@ -1743,6 +1770,7 @@ pub struct ShareImageSource {
 pub enum SchemaType {
     WebPage,
     Article,
+    BlogPosting,
     AboutPage,
     ContactPage,
     CollectionPage,
@@ -1750,6 +1778,49 @@ pub enum SchemaType {
     LocalBusiness,
     Product,
     Service,
+}
+
+impl SchemaType {
+    pub const ALL: [SchemaType; 10] = [
+        SchemaType::WebPage,
+        SchemaType::Article,
+        SchemaType::BlogPosting,
+        SchemaType::AboutPage,
+        SchemaType::ContactPage,
+        SchemaType::CollectionPage,
+        SchemaType::Organization,
+        SchemaType::LocalBusiness,
+        SchemaType::Product,
+        SchemaType::Service,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SchemaType::WebPage => "WebPage",
+            SchemaType::Article => "Article",
+            SchemaType::BlogPosting => "BlogPosting",
+            SchemaType::AboutPage => "AboutPage",
+            SchemaType::ContactPage => "ContactPage",
+            SchemaType::CollectionPage => "CollectionPage",
+            SchemaType::Organization => "Organization",
+            SchemaType::LocalBusiness => "LocalBusiness",
+            SchemaType::Product => "Product",
+            SchemaType::Service => "Service",
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Self {
+        let raw = raw.trim();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
+            .unwrap_or(Self::WebPage)
+    }
+
+    /// Article and BlogPosting share publish and updated dates.
+    pub const fn is_dated(self) -> bool {
+        matches!(self, SchemaType::Article | SchemaType::BlogPosting)
+    }
 }
 
 impl Site {
@@ -1887,6 +1958,10 @@ impl Site {
             base_url: None,
             lang: default_lang(),
             ga_measurement_id: None,
+            author_name: None,
+            author_url: None,
+            author_id: None,
+            publisher_id: None,
             pretty_urls: false,
             default_og_image: default_og_image_path(),
             default_og_image_alt: default_og_image_alt_text(),
@@ -1905,6 +1980,8 @@ impl Site {
                     canonical_url: None,
                     robots: RobotsDirective::IndexFollow,
                     schema_type: SchemaType::WebPage,
+                    publish_date: None,
+                    modified_date: None,
                     og_title: None,
                     og_description: None,
                     og_image: None,
@@ -2129,6 +2206,16 @@ pub fn page_parent_index(pages: &[Page], idx: usize) -> Option<usize> {
     None
 }
 
+/// Labels for the new-page picker, in picker order.
+/// The fourth row duplicates the current page instead of calling `from_template`.
+pub const PAGE_TEMPLATE_LABELS: &[&str] = &[
+    "Blank",
+    "Hero only",
+    "Hero + Section",
+    "Duplicate current",
+    "Blog post",
+];
+
 /// Starter content to seed a new page with.
 #[derive(Debug, Clone, Copy)]
 pub enum PageTemplate {
@@ -2138,16 +2225,19 @@ pub enum PageTemplate {
     HeroOnly,
     /// `dd-hero` + `dd-section` with one empty column.
     HeroPlusSection,
+    /// Hero plus one section, schema `BlogPosting`, publish date today.
+    BlogPost,
 }
 
 impl Page {
     pub fn from_template(title: &str, template: PageTemplate) -> Self {
         let slug = slug_from_title(title);
         let id = format!("page-{}", slug);
+        let blog = matches!(template, PageTemplate::BlogPost);
         let nodes = match template {
             PageTemplate::Blank => Vec::new(),
             PageTemplate::HeroOnly => vec![PageNode::Hero(Self::empty_hero())],
-            PageTemplate::HeroPlusSection => vec![
+            PageTemplate::HeroPlusSection | PageTemplate::BlogPost => vec![
                 PageNode::Hero(Self::empty_hero()),
                 PageNode::Section(Self::empty_section()),
             ],
@@ -2162,7 +2252,13 @@ impl Page {
                 meta_description: None,
                 canonical_url: None,
                 robots: RobotsDirective::IndexFollow,
-                schema_type: SchemaType::WebPage,
+                schema_type: if blog {
+                    SchemaType::BlogPosting
+                } else {
+                    SchemaType::WebPage
+                },
+                publish_date: blog.then(utc_date_ymd),
+                modified_date: None,
                 og_title: None,
                 og_description: None,
                 og_image: None,
@@ -2379,6 +2475,47 @@ pub fn resolve_canonical_url(
         return None;
     }
     absolute_url(base_url, &page_public_path(slug, pretty))
+}
+
+/// `YYYY-MM-DD` when `raw` is a real Gregorian day. Anything else is `None`.
+pub fn parse_calendar_date(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    if !b[..4].iter().all(u8::is_ascii_digit)
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || !b[8..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i32 = s[..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..].parse().ok()?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        0,
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day < 1 || day > days[month as usize] {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// UTC calendar date as `YYYY-MM-DD`.
@@ -2675,6 +2812,8 @@ mod tests {
             canonical_url: None,
             robots: RobotsDirective::IndexFollow,
             schema_type: SchemaType::WebPage,
+            publish_date: None,
+            modified_date: None,
             og_title: None,
             og_description: None,
             og_image: None,
@@ -2708,7 +2847,35 @@ mod tests {
         assert!(head.og_image_alt.is_none());
         assert!(head.og_image_width.is_none());
         assert!(head.twitter_card.is_none());
+        assert!(head.publish_date.is_none());
+        assert!(head.modified_date.is_none());
         assert_eq!(head.html_title(), "Home");
+    }
+
+    #[test]
+    fn blog_template_sets_blog_posting_and_today() {
+        let page = Page::from_template("A post", PageTemplate::BlogPost);
+        assert_eq!(page.head.schema_type, SchemaType::BlogPosting);
+        assert_eq!(
+            page.head.publish_date.as_deref(),
+            Some(utc_date_ymd().as_str())
+        );
+        assert!(page.head.modified_date.is_none());
+        assert_eq!(page.nodes.len(), 2);
+        assert!(matches!(page.nodes[0], PageNode::Hero(_)));
+        assert!(matches!(page.nodes[1], PageNode::Section(_)));
+    }
+
+    #[test]
+    fn parse_calendar_date_rejects_impossible_days() {
+        assert_eq!(
+            parse_calendar_date(" 2024-02-29 "),
+            Some("2024-02-29".to_string())
+        );
+        assert!(parse_calendar_date("2023-02-29").is_none());
+        assert!(parse_calendar_date("2026-13-01").is_none());
+        assert!(parse_calendar_date("March 1, 2026").is_none());
+        assert!(parse_calendar_date("2026-1-1").is_none());
     }
 
     #[test]

@@ -91,6 +91,11 @@ pub enum FieldPredicate {
         other_id: &'static str,
         value: &'static str,
     },
+    /// Visible when `other_id` equals any value in `values`.
+    FieldOneOf {
+        other_id: &'static str,
+        values: &'static [&'static str],
+    },
 }
 
 /// Live editor state for one form. Held inside `Modal::FormEdit`.
@@ -181,6 +186,9 @@ impl EditFormState {
             Some(FieldPredicate::FieldEquals { other_id, value }) => self.get(other_id) == *value,
             Some(FieldPredicate::FieldNotEquals { other_id, value }) => {
                 self.get(other_id) != *value
+            }
+            Some(FieldPredicate::FieldOneOf { other_id, values }) => {
+                values.iter().any(|value| self.get(other_id) == *value)
             }
         }
     }
@@ -724,6 +732,7 @@ pub(super) const ROBOTS_OPTIONS: &[&str] = &[
 pub(super) const SCHEMA_OPTIONS: &[&str] = &[
     "WebPage",
     "Article",
+    "BlogPosting",
     "AboutPage",
     "ContactPage",
     "CollectionPage",
@@ -732,6 +741,8 @@ pub(super) const SCHEMA_OPTIONS: &[&str] = &[
     "Product",
     "Service",
 ];
+
+pub(super) const DATED_SCHEMA_OPTIONS: &[&str] = &["Article", "BlogPosting"];
 
 pub(super) const HERO_CLASS_OPTIONS: &[&str] = &[
     "-contained",
@@ -775,6 +786,38 @@ pub(super) const HEADING_LEVEL_OPTIONS: &[&str] = &["2", "3", "4", "5", "6"];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_options_follow_the_model_enum() {
+        let labels: Vec<_> = crate::model::SchemaType::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
+        assert_eq!(labels, SCHEMA_OPTIONS);
+    }
+
+    #[test]
+    fn publish_date_shows_for_article_and_blog_posting_only() {
+        let mut state = EditFormState::new(&PAGE_HEAD_FORM);
+        let visible = |form: &EditFormState, id: &str| {
+            form.form
+                .fields
+                .iter()
+                .find(|field| field.id == id)
+                .map(|field| form.field_visible(field))
+                .unwrap_or(false)
+        };
+        state.set("schema_type", "WebPage");
+        assert!(!visible(&state, "publish_date"));
+        assert!(!visible(&state, "modified_date"));
+        state.set("schema_type", "BlogPosting");
+        assert!(visible(&state, "publish_date"));
+        assert!(visible(&state, "modified_date"));
+        state.set("schema_type", "Article");
+        assert!(visible(&state, "publish_date"));
+        state.set("schema_type", "AboutPage");
+        assert!(!visible(&state, "publish_date"));
+    }
 
     #[test]
     fn sal_duration_and_delay_hide_when_no_animation() {

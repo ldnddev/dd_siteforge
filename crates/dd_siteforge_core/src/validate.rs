@@ -62,6 +62,7 @@ pub fn validate_site(site: &Site) -> Vec<Issue> {
     validate_header(&site.header, &mut errors);
     validate_footer(&site.footer, &mut errors);
     validate_ga_measurement_id(site.ga_measurement_id.as_deref(), &mut errors);
+    validate_author(site, &mut errors);
 
     for (page_index, page) in site.pages.iter().enumerate() {
         errors.locate(IssueNode::Page(page_index));
@@ -93,6 +94,7 @@ pub fn validate_site(site: &Site) -> Vec<Issue> {
         if page.nodes.is_empty() {
             errors.push(format!("Page '{}' has no page nodes.", page.id));
         }
+        validate_page_dates(page, &mut errors);
         let mut html_ids = chrome_html_ids(site);
 
         for (node_index, node) in page.nodes.iter().enumerate() {
@@ -875,6 +877,61 @@ fn component_sal(component: &SectionComponent) -> Option<(SalAnimation, Option<u
     }
 }
 
+fn validate_page_dates(page: &crate::model::Page, errors: &mut ErrorList) {
+    let dated = page.head.schema_type.is_dated();
+    match page
+        .head
+        .publish_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None if dated => {
+            errors.field("publish_date");
+            errors.push(format!("Page '{}' is missing Publish date.", page.id));
+        }
+        Some(raw) if crate::model::parse_calendar_date(raw).is_none() => {
+            errors.field("publish_date");
+            errors.push(format!(
+                "Page '{}' Publish date must be YYYY-MM-DD.",
+                page.id
+            ));
+        }
+        _ => {}
+    }
+    if let Some(raw) = page
+        .head
+        .modified_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && crate::model::parse_calendar_date(raw).is_none()
+    {
+        errors.field("modified_date");
+        errors.push(format!(
+            "Page '{}' Updated date must be YYYY-MM-DD.",
+            page.id
+        ));
+    }
+}
+
+fn validate_author(site: &Site, errors: &mut ErrorList) {
+    let needs_author = site
+        .pages
+        .iter()
+        .any(|page| page.head.schema_type.is_dated());
+    let name = site
+        .author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if needs_author && name.is_none() {
+        errors.locate(IssueNode::Site);
+        errors.field("author_name");
+        errors.push("Author name is required.");
+    }
+}
+
 fn validate_ga_measurement_id(raw: Option<&str>, errors: &mut ErrorList) {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
@@ -1105,6 +1162,8 @@ fn collect_region_image_refs(
             canonical_url: None,
             robots: crate::model::RobotsDirective::NoindexNofollow,
             schema_type: crate::model::SchemaType::WebPage,
+            publish_date: None,
+            modified_date: None,
             og_title: None,
             og_description: None,
             og_image: None,
@@ -1261,6 +1320,66 @@ fn collect_component_image_refs(
 mod tests {
     use super::{validate_site, validate_site_with_root};
     use crate::model::{CtaClass, DdCta, PageNode, SalAnimation, SectionComponent, Site};
+
+    #[test]
+    fn blog_posting_requires_a_real_publish_date_and_an_author() {
+        use crate::model::{PageNode, PageTemplate, SchemaType};
+        let mut site = Site::starter();
+        site.pages.push(crate::model::Page::from_template(
+            "Post",
+            PageTemplate::BlogPost,
+        ));
+        if let PageNode::Hero(hero) = &mut site.pages[1].nodes[0] {
+            hero.parent_title = "Post".to_string();
+        }
+        let errors = validate_site(&site);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("Author name is required.")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().all(|e| !e.contains("Publish date")),
+            "{errors:?}"
+        );
+
+        site.author_name = Some("Ada".to_string());
+        site.pages[1].head.publish_date = None;
+        let errors = validate_site(&site);
+        assert!(
+            errors.iter().any(|e| e.contains("missing Publish date")),
+            "{errors:?}"
+        );
+
+        site.pages[1].head.publish_date = Some("2026-02-31".to_string());
+        site.pages[1].head.modified_date = Some("yesterday".to_string());
+        let errors = validate_site(&site);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("Publish date must be YYYY-MM-DD")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("Updated date must be YYYY-MM-DD")),
+            "{errors:?}"
+        );
+
+        site.pages[1].head.schema_type = SchemaType::WebPage;
+        site.pages[1].head.publish_date = None;
+        site.pages[1].head.modified_date = None;
+        site.author_name = None;
+        let errors = validate_site(&site);
+        assert!(
+            errors
+                .iter()
+                .all(|e| !e.contains("Author name") && !e.contains("Publish date")),
+            "{errors:?}"
+        );
+    }
 
     #[test]
     fn starter_site_is_valid() {

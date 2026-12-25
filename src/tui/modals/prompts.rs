@@ -54,7 +54,7 @@ impl App {
         use ratatui::widgets::{List, ListItem, ListState};
         let area = centered_rect(60, 30, frame.area());
         frame.render_widget(Clear, area);
-        let options = ["Blank", "Hero only", "Hero + Section", "Duplicate current"];
+        let options = dd_siteforge_core::model::PAGE_TEMPLATE_LABELS;
         let items: Vec<ListItem> = options.iter().map(|s| ListItem::new(*s)).collect();
         let mut state = ListState::default();
         state.select(Some(selected.min(options.len() - 1)));

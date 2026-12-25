@@ -1332,19 +1332,9 @@ fn apply_head_values(head: &mut crate::model::DdHead, state: &EditFormState) -> 
         "noindex, nofollow" | "noindex,nofollow" => crate::model::RobotsDirective::NoindexNofollow,
         _ => crate::model::RobotsDirective::IndexFollow,
     };
-    let schema_str = state.get("schema_type").to_string();
-    head.schema_type = match schema_str.trim() {
-        "WebPage" => crate::model::SchemaType::WebPage,
-        "Article" => crate::model::SchemaType::Article,
-        "AboutPage" => crate::model::SchemaType::AboutPage,
-        "ContactPage" => crate::model::SchemaType::ContactPage,
-        "CollectionPage" => crate::model::SchemaType::CollectionPage,
-        "Organization" => crate::model::SchemaType::Organization,
-        "LocalBusiness" => crate::model::SchemaType::LocalBusiness,
-        "Product" => crate::model::SchemaType::Product,
-        "Service" => crate::model::SchemaType::Service,
-        _ => crate::model::SchemaType::WebPage,
-    };
+    head.schema_type = crate::model::SchemaType::from_label(state.get("schema_type"));
+    head.publish_date = opt_date(state.get("publish_date"), "Publish date")?;
+    head.modified_date = opt_date(state.get("modified_date"), "Updated date")?;
     let og_t = state.get("og_title").trim().to_string();
     head.og_title = if og_t.is_empty() { None } else { Some(og_t) };
     let og_d = state.get("og_description").trim().to_string();
@@ -1360,6 +1350,27 @@ fn apply_head_values(head: &mut crate::model::DdHead, state: &EditFormState) -> 
         _ => None,
     };
     Ok(())
+}
+
+fn opt_date(raw: &str, label: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    crate::model::parse_calendar_date(trimmed)
+        .map(Some)
+        .ok_or_else(|| anyhow!("{label} must be YYYY-MM-DD"))
+}
+
+fn opt_safe_url(raw: &str, label: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if crate::model::is_scriptable_url(trimmed) {
+        anyhow::bail!("{label} cannot use that URL");
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn opt_pixels(raw: &str, label: &str) -> Result<Option<u32>> {
@@ -1433,6 +1444,10 @@ fn apply_site_values(site: &mut Site, state: &EditFormState) -> Result<()> {
     site.theme.tertiary_color = tertiary;
     site.theme.support_color = support;
     site.ga_measurement_id = opt_trimmed(state.get("ga_measurement_id"));
+    site.author_name = opt_trimmed(state.get("author_name"));
+    site.author_url = opt_safe_url(state.get("author_url"), "Author URL")?;
+    site.author_id = opt_safe_url(state.get("author_id"), "Author @id")?;
+    site.publisher_id = opt_safe_url(state.get("publisher_id"), "Publisher @id")?;
     site.pretty_urls = state.get("pretty_urls").trim() == "on";
     let default_image = state.get("default_og_image").trim();
     site.default_og_image = if default_image.is_empty() {
@@ -1505,18 +1520,15 @@ pub fn page_head_to_form_state(page: &crate::model::Page) -> EditFormState {
         crate::model::RobotsDirective::NoindexNofollow => "noindex, nofollow",
     };
     s.set("robots", robots.to_string());
-    let schema = match head.schema_type {
-        crate::model::SchemaType::WebPage => "WebPage",
-        crate::model::SchemaType::Article => "Article",
-        crate::model::SchemaType::AboutPage => "AboutPage",
-        crate::model::SchemaType::ContactPage => "ContactPage",
-        crate::model::SchemaType::CollectionPage => "CollectionPage",
-        crate::model::SchemaType::Organization => "Organization",
-        crate::model::SchemaType::LocalBusiness => "LocalBusiness",
-        crate::model::SchemaType::Product => "Product",
-        crate::model::SchemaType::Service => "Service",
-    };
-    s.set("schema_type", schema.to_string());
+    s.set("schema_type", head.schema_type.as_str().to_string());
+    s.set(
+        "publish_date",
+        head.publish_date.clone().unwrap_or_default(),
+    );
+    s.set(
+        "modified_date",
+        head.modified_date.clone().unwrap_or_default(),
+    );
     s.set("og_title", head.og_title.clone().unwrap_or_default());
     s.set(
         "og_description",
@@ -1564,6 +1576,13 @@ pub fn site_to_form_state(site: &Site) -> EditFormState {
     s.set(
         "ga_measurement_id",
         site.ga_measurement_id.clone().unwrap_or_default(),
+    );
+    s.set("author_name", site.author_name.clone().unwrap_or_default());
+    s.set("author_url", site.author_url.clone().unwrap_or_default());
+    s.set("author_id", site.author_id.clone().unwrap_or_default());
+    s.set(
+        "publisher_id",
+        site.publisher_id.clone().unwrap_or_default(),
     );
     s.set("pretty_urls", if site.pretty_urls { "on" } else { "off" });
     s.set("default_og_image", site.effective_default_og_image());
@@ -1968,6 +1987,31 @@ mod oembed_form {
             },
             _ => panic!("section"),
         }
+    }
+}
+
+#[cfg(test)]
+mod page_dates {
+    use super::{Cursor, apply_edit_form_to_component, page_head_to_form_state};
+    use crate::model::{PageTemplate, Site};
+
+    #[test]
+    fn a_bad_publish_date_keeps_the_form_from_saving() {
+        let mut site = Site::starter();
+        site.pages.push(crate::model::Page::from_template(
+            "Post",
+            PageTemplate::BlogPost,
+        ));
+        let mut state = page_head_to_form_state(&site.pages[1]);
+        state.set("publish_date", "2026-02-31");
+        let err = apply_edit_form_to_component(&mut site, &Cursor::PageHead { page: 1 }, &state)
+            .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("Publish date must be YYYY-MM-DD"), "{text}");
+        assert_ne!(
+            site.pages[1].head.publish_date.as_deref(),
+            Some("2026-02-31")
+        );
     }
 }
 

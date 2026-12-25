@@ -478,6 +478,8 @@ mod tests {
             canonical_url: None,
             robots: RobotsDirective::IndexFollow,
             schema_type: SchemaType::WebPage,
+            publish_date: None,
+            modified_date: None,
             og_title: None,
             og_description: Some("  OG copy  ".into()),
             og_image: Some("assets/images/og.jpg".into()),

@@ -322,6 +322,26 @@ pub static PAGE_HEAD_FORM: EditForm = EditForm {
             visible_when: None,
         },
         FormField {
+            id: "publish_date",
+            label: "Publish date",
+            kind: FieldKind::Text { default: "" },
+            required: true,
+            visible_when: Some(FieldPredicate::FieldOneOf {
+                other_id: "schema_type",
+                values: DATED_SCHEMA_OPTIONS,
+            }),
+        },
+        FormField {
+            id: "modified_date",
+            label: "Updated date (uses publish date if empty)",
+            kind: FieldKind::Text { default: "" },
+            required: false,
+            visible_when: Some(FieldPredicate::FieldOneOf {
+                other_id: "schema_type",
+                values: DATED_SCHEMA_OPTIONS,
+            }),
+        },
+        FormField {
             id: "og_title",
             label: "OG Title (uses Meta Title if empty)",
             kind: FieldKind::Text { default: "" },
@@ -526,6 +546,34 @@ pub static SITE_FORM: EditForm = EditForm {
         FormField {
             id: "ga_measurement_id",
             label: "GA4 measurement ID",
+            kind: FieldKind::Text { default: "" },
+            required: false,
+            visible_when: None,
+        },
+        FormField {
+            id: "author_name",
+            label: "Author name",
+            kind: FieldKind::Text { default: "" },
+            required: false,
+            visible_when: None,
+        },
+        FormField {
+            id: "author_url",
+            label: "Author URL",
+            kind: FieldKind::Url { default: "" },
+            required: false,
+            visible_when: None,
+        },
+        FormField {
+            id: "author_id",
+            label: "Author @id",
+            kind: FieldKind::Text { default: "" },
+            required: false,
+            visible_when: None,
+        },
+        FormField {
+            id: "publisher_id",
+            label: "Publisher @id",
             kind: FieldKind::Text { default: "" },
             required: false,
             visible_when: None,

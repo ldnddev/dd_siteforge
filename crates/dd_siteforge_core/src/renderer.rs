@@ -103,23 +103,7 @@ fn render_head(
     site_root: Option<&Path>,
 ) -> anyhow::Result<String> {
     let robots = robots_token(head.robots);
-    let schema_type = schema_type_token(head.schema_type);
-    let mut schema = serde_json::Map::new();
-    schema.insert(
-        "@context".to_string(),
-        Value::String("https://schema.org".to_string()),
-    );
-    schema.insert("@type".to_string(), Value::String(schema_type.to_string()));
     let html_title = head.html_title().to_string();
-    schema.insert("name".to_string(), Value::String(html_title.clone()));
-    if let Some(d) = head
-        .meta_description
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        schema.insert("description".to_string(), Value::String(d.to_string()));
-    }
     let canonical = crate::model::resolve_canonical_url(
         site.base_url.as_deref(),
         head.canonical_url.as_deref(),
@@ -127,12 +111,18 @@ fn render_head(
         site.pretty_urls,
     )
     .filter(|url| !crate::model::is_scriptable_url(url));
-    if let Some(u) = canonical.as_deref() {
-        schema.insert("url".to_string(), Value::String(u.to_string()));
-    }
     let share = share_image_tags(head, site, page, site_root);
-    schema.insert("image".to_string(), Value::String(share.url.clone()));
-    let schema_json = json_for_html_script(&Value::Object(schema), true);
+    let schema_json = json_for_html_script(
+        &page_json_ld(
+            head,
+            site,
+            page,
+            &html_title,
+            canonical.as_deref(),
+            &share.url,
+        ),
+        true,
+    );
 
     // Empty OG title uses meta title, then the page title (`html_title`).
     // Empty OG description uses meta description.
@@ -327,18 +317,251 @@ fn robots_token(r: crate::model::RobotsDirective) -> &'static str {
     }
 }
 
-fn schema_type_token(s: crate::model::SchemaType) -> &'static str {
-    match s {
-        crate::model::SchemaType::WebPage => "WebPage",
-        crate::model::SchemaType::Article => "Article",
-        crate::model::SchemaType::AboutPage => "AboutPage",
-        crate::model::SchemaType::ContactPage => "ContactPage",
-        crate::model::SchemaType::CollectionPage => "CollectionPage",
-        crate::model::SchemaType::Organization => "Organization",
-        crate::model::SchemaType::LocalBusiness => "LocalBusiness",
-        crate::model::SchemaType::Product => "Product",
-        crate::model::SchemaType::Service => "Service",
+fn page_json_ld(
+    head: &DdHead,
+    site: &Site,
+    page: &Page,
+    html_title: &str,
+    canonical: Option<&str>,
+    image: &str,
+) -> Value {
+    let mut node = if head.schema_type.is_dated() {
+        dated_schema_node(head, site, html_title, canonical, image)
+    } else {
+        webpage_schema_node(head, html_title, canonical, image)
+    };
+    if let Some(list) = breadcrumb_node(site, page, canonical) {
+        json!({
+            "@context": "https://schema.org",
+            "@graph": [Value::Object(node), list]
+        })
+    } else {
+        node.insert(
+            "@context".to_string(),
+            Value::String("https://schema.org".to_string()),
+        );
+        Value::Object(node)
     }
+}
+
+fn webpage_schema_node(
+    head: &DdHead,
+    html_title: &str,
+    canonical: Option<&str>,
+    image: &str,
+) -> serde_json::Map<String, Value> {
+    let mut schema = serde_json::Map::new();
+    schema.insert(
+        "@type".to_string(),
+        Value::String(head.schema_type.as_str().to_string()),
+    );
+    schema.insert("name".to_string(), Value::String(html_title.to_string()));
+    if let Some(d) = nonempty_owned(head.meta_description.as_deref()) {
+        schema.insert("description".to_string(), Value::String(d));
+    }
+    if let Some(u) = canonical {
+        schema.insert("url".to_string(), Value::String(u.to_string()));
+    }
+    schema.insert("image".to_string(), Value::String(image.to_string()));
+    schema
+}
+
+fn dated_schema_node(
+    head: &DdHead,
+    site: &Site,
+    html_title: &str,
+    canonical: Option<&str>,
+    image: &str,
+) -> serde_json::Map<String, Value> {
+    let mut schema = serde_json::Map::new();
+    schema.insert(
+        "@type".to_string(),
+        Value::String(head.schema_type.as_str().to_string()),
+    );
+    let headline = head.title.trim();
+    schema.insert(
+        "headline".to_string(),
+        Value::String(if headline.is_empty() {
+            html_title.to_string()
+        } else {
+            headline.to_string()
+        }),
+    );
+    if let Some(d) = nonempty_owned(head.meta_description.as_deref()) {
+        schema.insert("description".to_string(), Value::String(d));
+    }
+    schema.insert("image".to_string(), Value::String(image.to_string()));
+    if let Some(published) = head
+        .publish_date
+        .as_deref()
+        .and_then(crate::model::parse_calendar_date)
+    {
+        schema.insert("datePublished".to_string(), Value::String(published));
+    }
+    if let Some(modified) = head.dated_lastmod() {
+        schema.insert("dateModified".to_string(), Value::String(modified));
+    }
+    if let Some(author) = author_node(site) {
+        schema.insert("author".to_string(), author);
+    }
+    if let Some(publisher) = publisher_node(site) {
+        schema.insert("publisher".to_string(), publisher);
+    }
+    if let Some(u) = canonical {
+        schema.insert(
+            "mainEntityOfPage".to_string(),
+            json!({
+                "@type": "WebPage",
+                "@id": u,
+            }),
+        );
+        schema.insert("url".to_string(), Value::String(u.to_string()));
+    }
+    if let Some(lang) = nonempty_owned(Some(site.lang.as_str())) {
+        schema.insert("inLanguage".to_string(), Value::String(lang));
+    }
+    schema
+}
+
+fn author_node(site: &Site) -> Option<Value> {
+    let name = nonempty_owned(site.author_name.as_deref());
+    let url = nonempty_owned(site.author_url.as_deref())
+        .filter(|url| !crate::model::is_scriptable_url(url));
+    let id = nonempty_owned(site.author_id.as_deref())
+        .filter(|url| !crate::model::is_scriptable_url(url));
+    if name.is_none() && id.is_none() {
+        return None;
+    }
+    let mut author = serde_json::Map::new();
+    author.insert("@type".to_string(), json!("Person"));
+    if let Some(name) = name {
+        author.insert("name".to_string(), Value::String(name));
+    }
+    if let Some(url) = url {
+        author.insert("url".to_string(), Value::String(url));
+    }
+    if let Some(id) = id {
+        author.insert("@id".to_string(), Value::String(id));
+    }
+    Some(Value::Object(author))
+}
+
+fn publisher_node(site: &Site) -> Option<Value> {
+    if let Some(id) = nonempty_owned(site.publisher_id.as_deref())
+        .filter(|url| !crate::model::is_scriptable_url(url))
+    {
+        return Some(json!({ "@id": id }));
+    }
+    let name = site.name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut org = serde_json::Map::new();
+    org.insert("@type".to_string(), json!("Organization"));
+    org.insert("name".to_string(), Value::String(name.to_string()));
+    if let Some(url) = crate::model::absolute_url(
+        site.base_url.as_deref(),
+        "/assets/favicon/web-app-manifest-512x512.png",
+    ) {
+        org.insert(
+            "logo".to_string(),
+            json!({
+                "@type": "ImageObject",
+                "url": url,
+                "width": 512,
+                "height": 512,
+            }),
+        );
+    }
+    Some(Value::Object(org))
+}
+
+fn breadcrumb_node(site: &Site, page: &Page, canonical: Option<&str>) -> Option<Value> {
+    if page.slug == "index" || page.slug == "404" {
+        return None;
+    }
+    let segments: Vec<&str> = page
+        .slug
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let mut items = vec![list_item(1, "Home", &public_page_url(site, "index"))];
+    let mut acc = String::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(segment);
+        let last = index + 1 == segments.len();
+        if last {
+            let name = page.head.title.trim();
+            let name = if name.is_empty() {
+                page.head.html_title()
+            } else {
+                name
+            };
+            let url = canonical
+                .map(str::to_string)
+                .unwrap_or_else(|| public_page_url(site, &page.slug));
+            items.push(list_item(items.len() + 1, name, &url));
+        } else if let Some(parent) = site.pages.iter().find(|candidate| candidate.slug == acc) {
+            let name = parent.head.title.trim();
+            let name = if name.is_empty() {
+                acc.clone()
+            } else {
+                name.to_string()
+            };
+            let url = page_schema_url(site, parent).unwrap_or_else(|| public_page_url(site, &acc));
+            items.push(list_item(items.len() + 1, &name, &url));
+        }
+    }
+    let page_url = canonical
+        .map(str::to_string)
+        .unwrap_or_else(|| public_page_url(site, &page.slug));
+    let mut list = serde_json::Map::new();
+    list.insert("@type".to_string(), json!("BreadcrumbList"));
+    if !page_url.is_empty() {
+        list.insert(
+            "@id".to_string(),
+            Value::String(format!("{page_url}#breadcrumb")),
+        );
+    }
+    list.insert("itemListElement".to_string(), Value::Array(items));
+    Some(Value::Object(list))
+}
+
+fn list_item(position: usize, name: &str, item: &str) -> Value {
+    json!({
+        "@type": "ListItem",
+        "position": position,
+        "name": name,
+        "item": item,
+    })
+}
+
+fn public_page_url(site: &Site, slug: &str) -> String {
+    let path = crate::model::page_public_path(slug, site.pretty_urls);
+    crate::model::absolute_url(site.base_url.as_deref(), &path).unwrap_or(path)
+}
+
+fn page_schema_url(site: &Site, page: &Page) -> Option<String> {
+    crate::model::resolve_canonical_url(
+        site.base_url.as_deref(),
+        page.head.canonical_url.as_deref(),
+        &page.slug,
+        site.pretty_urls,
+    )
+    .filter(|url| !crate::model::is_scriptable_url(url))
+}
+
+fn nonempty_owned(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn render_hero(r: &Renderer, hero: &DdHero) -> anyhow::Result<String> {
@@ -1885,6 +2108,214 @@ fn stable_uid_from_title(title: &str) -> String {
 mod tests {
     use super::render_page_html;
     use crate::model::Site;
+
+    fn rendered(site: &Site, index: usize) -> String {
+        let renderer = crate::templates::Renderer::bundled_only().expect("templates");
+        super::render_page_html_with_chrome(&renderer, &site.pages[index], "", "", site, None)
+            .expect("page")
+    }
+
+    fn page_schema(html: &str) -> serde_json::Value {
+        let block = json_ld_blocks(html).into_iter().next().expect("json-ld");
+        serde_json::from_str(block).unwrap_or_else(|err| panic!("{err}: {block}"))
+    }
+
+    #[test]
+    fn blog_posting_graph_includes_dates_author_and_breadcrumb() {
+        let mut site = Site::starter();
+        site.name = "ldnddev, LLC".to_string();
+        site.base_url = Some("https://www.ldnddev.com".to_string());
+        site.lang = "en-US".to_string();
+        site.pretty_urls = true;
+        site.author_name = Some("Jared Lyvers".to_string());
+        site.author_url = Some("https://www.ldnddev.com/experience/".to_string());
+        site.author_id = Some("https://www.ldnddev.com/#jared-lyvers".to_string());
+        site.publisher_id = Some("https://www.ldnddev.com/#business".to_string());
+        site.pages[0].head.title = "Blog".to_string();
+        site.pages[0].slug = "blog".to_string();
+        let mut post = crate::model::Page::from_template(
+            "TUIs for the Win",
+            crate::model::PageTemplate::BlogPost,
+        );
+        post.slug = "blog/entry".to_string();
+        post.head.meta_title = Some("TUIs for the Win | ldnddev".to_string());
+        post.head.meta_description = Some("Essential terminal UIs.".to_string());
+        post.head.publish_date = Some("2026-01-29".to_string());
+        post.head.modified_date = Some("2026-02-02".to_string());
+        site.pages.push(post);
+
+        let schema = page_schema(&rendered(&site, 1));
+        let posting = &schema["@graph"][0];
+        assert_eq!(posting["@type"].as_str(), Some("BlogPosting"));
+        assert_eq!(posting["headline"].as_str(), Some("TUIs for the Win"));
+        assert_eq!(
+            posting["description"].as_str(),
+            Some("Essential terminal UIs.")
+        );
+        assert_eq!(posting["datePublished"].as_str(), Some("2026-01-29"));
+        assert_eq!(posting["dateModified"].as_str(), Some("2026-02-02"));
+        assert_eq!(posting["author"]["name"].as_str(), Some("Jared Lyvers"));
+        assert_eq!(
+            posting["author"]["url"].as_str(),
+            Some("https://www.ldnddev.com/experience/")
+        );
+        assert_eq!(
+            posting["author"]["@id"].as_str(),
+            Some("https://www.ldnddev.com/#jared-lyvers")
+        );
+        assert_eq!(
+            posting["publisher"]["@id"].as_str(),
+            Some("https://www.ldnddev.com/#business")
+        );
+        assert!(posting["publisher"].get("@type").is_none());
+        assert_eq!(
+            posting["mainEntityOfPage"]["@type"].as_str(),
+            Some("WebPage")
+        );
+        assert_eq!(
+            posting["mainEntityOfPage"]["@id"].as_str(),
+            Some("https://www.ldnddev.com/blog/entry/")
+        );
+        assert_eq!(posting["inLanguage"].as_str(), Some("en-US"));
+        let crumbs = &schema["@graph"][1];
+        assert_eq!(crumbs["@type"].as_str(), Some("BreadcrumbList"));
+        assert_eq!(
+            crumbs["@id"].as_str(),
+            Some("https://www.ldnddev.com/blog/entry/#breadcrumb")
+        );
+        let items = crumbs["itemListElement"].as_array().expect("items");
+        assert_eq!(items[0]["name"].as_str(), Some("Home"));
+        assert_eq!(items[0]["item"].as_str(), Some("https://www.ldnddev.com/"));
+        assert_eq!(items[1]["name"].as_str(), Some("Blog"));
+        assert_eq!(
+            items[1]["item"].as_str(),
+            Some("https://www.ldnddev.com/blog/")
+        );
+        assert_eq!(items[2]["name"].as_str(), Some("TUIs for the Win"));
+        assert_eq!(
+            items[2]["item"].as_str(),
+            Some("https://www.ldnddev.com/blog/entry/")
+        );
+        assert_eq!(items[2]["position"].as_u64(), Some(3));
+        assert!(!schema.to_string().contains("\"Organization\""));
+    }
+
+    #[test]
+    fn top_level_page_breadcrumb_is_home_then_the_page() {
+        let mut site = Site::starter();
+        site.base_url = Some("https://ex.com".to_string());
+        site.pretty_urls = true;
+        let mut page = crate::model::Page::from_template(
+            "Healthcare Web Development",
+            crate::model::PageTemplate::Blank,
+        );
+        page.slug = "healthcare-web-development".to_string();
+        site.pages.push(page);
+
+        let schema = page_schema(&rendered(&site, 1));
+        let items = schema["@graph"][1]["itemListElement"]
+            .as_array()
+            .expect("items");
+        assert_eq!(schema["@graph"][0]["@type"].as_str(), Some("WebPage"));
+        assert_eq!(
+            schema["@graph"][1]["@type"].as_str(),
+            Some("BreadcrumbList")
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["name"].as_str(), Some("Home"));
+        assert_eq!(
+            items[1]["name"].as_str(),
+            Some("Healthcare Web Development")
+        );
+        assert_eq!(
+            items[1]["item"].as_str(),
+            Some("https://ex.com/healthcare-web-development/")
+        );
+    }
+
+    #[test]
+    fn breadcrumb_skips_a_missing_middle_slug() {
+        let mut site = Site::starter();
+        site.base_url = Some("https://ex.com".to_string());
+        site.pretty_urls = true;
+        site.pages[0].head.title = "Blog".to_string();
+        site.pages[0].slug = "blog".to_string();
+        let mut page =
+            crate::model::Page::from_template("January", crate::model::PageTemplate::Blank);
+        page.slug = "blog/2024/january".to_string();
+        site.pages.push(page);
+
+        let schema = page_schema(&rendered(&site, 1));
+        let items = schema["@graph"][1]["itemListElement"]
+            .as_array()
+            .expect("items");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1]["name"].as_str(), Some("Blog"));
+        assert_eq!(items[2]["name"].as_str(), Some("January"));
+        assert_eq!(items[2]["position"].as_u64(), Some(3));
+        assert!(items.iter().all(|item| item["name"] != "2024"));
+    }
+
+    #[test]
+    fn home_and_not_found_keep_a_single_webpage_object() {
+        let mut site = Site::starter();
+        let home = page_schema(&rendered(&site, 0));
+        assert_eq!(home["@type"].as_str(), Some("WebPage"));
+        assert!(home.get("@graph").is_none());
+        assert!(home.get("BreadcrumbList").is_none());
+
+        let mut missing =
+            crate::model::Page::from_template("Not Found", crate::model::PageTemplate::Blank);
+        missing.slug = "404".to_string();
+        site.pages.push(missing);
+        let not_found = page_schema(&rendered(&site, 1));
+        assert_eq!(not_found["@type"].as_str(), Some("WebPage"));
+        assert!(not_found.get("@graph").is_none());
+        assert!(!not_found.to_string().contains("BreadcrumbList"));
+    }
+
+    #[test]
+    fn webpage_keeps_a_stored_date_out_of_json_ld() {
+        let mut site = Site::starter();
+        let mut about =
+            crate::model::Page::from_template("About", crate::model::PageTemplate::Blank);
+        about.slug = "about".to_string();
+        about.head.publish_date = Some("2026-01-29".to_string());
+        site.pages.push(about);
+
+        let schema = page_schema(&rendered(&site, 1));
+        assert_eq!(
+            schema["@graph"][1]["@type"].as_str(),
+            Some("BreadcrumbList")
+        );
+        assert!(schema["@graph"][0].get("datePublished").is_none());
+    }
+
+    #[test]
+    fn article_uses_the_publish_date_when_the_updated_date_is_empty() {
+        let mut site = Site::starter();
+        site.base_url = Some("https://ex.com".to_string());
+        site.author_name = Some("Ada".to_string());
+        let mut page =
+            crate::model::Page::from_template("Guide", crate::model::PageTemplate::Blank);
+        page.slug = "guide".to_string();
+        page.head.schema_type = crate::model::SchemaType::Article;
+        page.head.publish_date = Some("2026-03-01".to_string());
+        site.pages.push(page);
+
+        let schema = page_schema(&rendered(&site, 1));
+        let article = &schema["@graph"][0];
+        assert_eq!(article["@type"].as_str(), Some("Article"));
+        assert_eq!(article["headline"].as_str(), Some("Guide"));
+        assert_eq!(article["datePublished"].as_str(), Some("2026-03-01"));
+        assert_eq!(article["dateModified"].as_str(), Some("2026-03-01"));
+        assert_eq!(article["publisher"]["@type"].as_str(), Some("Organization"));
+        assert_eq!(article["publisher"]["name"].as_str(), Some("My Site"));
+        assert_eq!(
+            article["publisher"]["logo"]["url"].as_str(),
+            Some("https://ex.com/assets/favicon/web-app-manifest-512x512.png")
+        );
+    }
 
     #[test]
     fn preview_anchors_mark_the_blocks_the_outline_can_select() {

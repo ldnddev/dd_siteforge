@@ -482,7 +482,7 @@ impl App {
                 Some(ModalResult::Continue)
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if *selected < 3 {
+                if *selected + 1 < dd_siteforge_core::model::PAGE_TEMPLATE_LABELS.len() {
                     *selected += 1;
                 }
                 Some(ModalResult::Continue)
@@ -504,6 +504,10 @@ impl App {
                             .min(self.site.pages.len().saturating_sub(1));
                         dd_siteforge_core::model::Page::duplicate_from(&self.site.pages[src_idx])
                     }
+                    4 => dd_siteforge_core::model::Page::from_template(
+                        "",
+                        dd_siteforge_core::model::PageTemplate::BlogPost,
+                    ),
                     _ => dd_siteforge_core::model::Page::from_template(
                         "",
                         dd_siteforge_core::model::PageTemplate::Blank,

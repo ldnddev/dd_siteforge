@@ -2828,6 +2828,23 @@ fn save_new_page_head(app: &mut App, title: &str) {
 }
 
 #[test]
+fn pages_panel_blog_template_prefills_blog_posting_and_today() {
+    let mut app = App::new(
+        Site::starter(),
+        None,
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+    );
+    pick_new_page_template(&mut app, 4);
+    assert_eq!(form_value(&app, "schema_type"), "BlogPosting");
+    assert_eq!(
+        form_value(&app, "publish_date"),
+        dd_siteforge_core::model::utc_date_ymd()
+    );
+}
+
+#[test]
 fn pages_panel_ctrl_n_opens_template_picker_then_head_form_then_inserts_blank_page() {
     let mut app = App::new(
         Site::starter(),

@@ -16,7 +16,7 @@ pub fn page_health(site: &Site, page_idx: usize) -> Vec<HealthItem> {
         }];
     };
     let mut items = Vec::new();
-    check_head(page, &mut items);
+    check_head(site, page, &mut items);
     let slugs: Vec<String> = site.pages.iter().map(|p| p.slug.clone()).collect();
     if let Ok(value) = serde_json::to_value(page) {
         walk_value(&value, &slugs, &mut items);
@@ -31,7 +31,7 @@ pub fn page_health(site: &Site, page_idx: usize) -> Vec<HealthItem> {
     items
 }
 
-fn check_head(page: &Page, items: &mut Vec<HealthItem>) {
+fn check_head(site: &Site, page: &Page, items: &mut Vec<HealthItem>) {
     let meta_title = page
         .head
         .meta_title
@@ -64,6 +64,47 @@ fn check_head(page: &Page, items: &mut Vec<HealthItem>) {
         items.push(HealthItem {
             ok: true,
             message: "Meta description is set.".into(),
+        });
+    }
+    if page.head.schema_type.is_dated() {
+        match page
+            .head
+            .publish_date
+            .as_deref()
+            .and_then(crate::model::parse_calendar_date)
+        {
+            Some(date) => items.push(HealthItem {
+                ok: true,
+                message: format!("Publish date: {date}"),
+            }),
+            None => items.push(HealthItem {
+                ok: false,
+                message: "Publish date is empty or not YYYY-MM-DD.".into(),
+            }),
+        }
+        let author = site
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if author.is_none() {
+            items.push(HealthItem {
+                ok: false,
+                message: "Author name is empty.".into(),
+            });
+        }
+    }
+    let shows_trail = page.slug != "index" && page.slug != "404";
+    let base_empty = site
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none();
+    if base_empty && (shows_trail || page.head.schema_type.is_dated()) {
+        items.push(HealthItem {
+            ok: true,
+            message: "Base URL is empty, so breadcrumb and posting URLs stay root-relative.".into(),
         });
     }
 }

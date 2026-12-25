@@ -335,17 +335,7 @@ pub fn next_robots_directive(
 
 #[allow(dead_code)]
 pub fn schema_type_to_str(v: crate::model::SchemaType) -> &'static str {
-    match v {
-        crate::model::SchemaType::WebPage => "WebPage",
-        crate::model::SchemaType::Article => "Article",
-        crate::model::SchemaType::AboutPage => "AboutPage",
-        crate::model::SchemaType::ContactPage => "ContactPage",
-        crate::model::SchemaType::CollectionPage => "CollectionPage",
-        crate::model::SchemaType::Organization => "Organization",
-        crate::model::SchemaType::LocalBusiness => "LocalBusiness",
-        crate::model::SchemaType::Product => "Product",
-        crate::model::SchemaType::Service => "Service",
-    }
+    v.as_str()
 }
 
 #[allow(dead_code)]
@@ -354,17 +344,7 @@ pub fn next_schema_type(
     forward: bool,
 ) -> crate::model::SchemaType {
     use crate::model::SchemaType;
-    let all = [
-        SchemaType::WebPage,
-        SchemaType::Article,
-        SchemaType::AboutPage,
-        SchemaType::ContactPage,
-        SchemaType::CollectionPage,
-        SchemaType::Organization,
-        SchemaType::LocalBusiness,
-        SchemaType::Product,
-        SchemaType::Service,
-    ];
+    let all = SchemaType::ALL;
     let idx = all.iter().position(|v| *v == current).unwrap_or(0);
     let next = if forward {
         (idx + 1) % all.len()
